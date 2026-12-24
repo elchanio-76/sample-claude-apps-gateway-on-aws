@@ -134,14 +134,19 @@ export function applyComplianceSuppressions(stacks: ComplianceStacks): void {
         'The VPC default security group is not used by any resource. TASKLOG G13 tracks removing its default rules.',
     },
     {
+      id: 'AwsSolutions::AwsSolutions-VPC3',
+      reason:
+        'The optional adminSourceCidrs NACL is intentional in PLAN 0.4: it restricts the admin console subnets to approved on-premises ranges. Deployments that leave adminSourceCidrs unset create no NACL.',
+    },
+    {
       id: 'NIST.800.53.R5::NIST.800.53.R5-VPCNoUnrestrictedRouteToIGW',
       reason:
-        'The public subnets exist for the NAT gateway and require a default route to the IGW. PLAN 0.4 and 0.6 remove the other public resources; the NAT route stays.',
+        'The public subnets exist for the NAT gateway and require a default route to the IGW. PLAN 0.4 moved the admin console to private subnets and 0.5 moves the build machine; the NAT route stays.',
     },
     {
       id: 'NIST.800.53.R5::NIST.800.53.R5-VPCSubnetAutoAssignPublicIpDisabled',
       reason:
-        'The public subnets exist for the NAT gateway. PLAN 0.4 and 0.6 move the console and build machine out of them.',
+        'PLAN 0.4 moved the admin console out of the public subnets and 0.5 moves the build machine. The public subnets remain only for the NAT gateway.',
     },
   ]);
 

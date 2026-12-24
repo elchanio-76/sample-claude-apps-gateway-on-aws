@@ -47,7 +47,7 @@ The ECS Express Mode `Endpoint` attribute already includes the `https://` scheme
 
 ## 2.3 Download and connect the VPN profile
 
-The gateway is deliberately on a private subnet with no direct internet route (see [the architecture overview](../README.md#architecture)), so reaching it — including for the sign-in step below — requires a private network path. This deployment provisions its own [AWS Client VPN](https://docs.aws.amazon.com/vpn/latest/clientvpn-admin/) endpoint for exactly this, with a ready-to-import client profile, so you don't need to set one up by hand.
+The gateway and the admin console are both on private subnets with no direct internet route (see [the architecture overview](../README.md#architecture)), so reaching either one — including for the sign-in step below — requires a private network path. This deployment provisions its own [AWS Client VPN](https://docs.aws.amazon.com/vpn/latest/clientvpn-admin/) endpoint for exactly this, with a ready-to-import client profile, so you don't need to set one up by hand.
 
 1. Download the profile:
 
@@ -65,7 +65,17 @@ The gateway is deliberately on a private subnet with no direct internet route (s
 
 This endpoint uses **split-tunnel** mode, not full-tunnel — only traffic bound for this deployment's VPC goes through the VPN; everything else (including your browser's normal internet access) is unaffected. This matters later, in the sign-in step: full-tunnel mode would route your browser's redirect to Okta's public sign-in page through the tunnel too, where it isn't authorized, and the sign-in would silently hang with no visible error. If you ever see that symptom, check your VPN client is actually using the profile as generated and hasn't been reconfigured to full-tunnel.
 
-**Do this before the sign-in step below, not after** — the admin console's sign-in flow redirects your browser to the gateway's own `/device` page, which only resolves and responds if you already have a route to its private subnet. Without the VPN connected, that page will hang indefinitely with no error at all, which can look like the deployment itself is broken when it isn't.
+### Optional: restrict console access to on-premises ranges
+
+If your private connectivity preserves the on-premises source IP (Site-to-Site VPN or Transit Gateway), you can pass the admin networks allowed to reach the console at deploy time:
+
+```bash
+-c adminSourceCidrs=10.20.0.0/16,192.168.50.0/24
+```
+
+This creates a network ACL on the console's private subnets that allows HTTPS only from those ranges. It also permits the ephemeral return traffic the console needs for its outbound AWS API calls. Leave the setting unset while using the bundled Client VPN: Client VPN source-NATs clients to VPC addresses, so an on-premises CIDR would not match and the NACL would block them. The gateway's admin-group checks apply either way. With the NACL in place, a host outside the configured ranges should time out, while a host inside one can complete the sign-in flow.
+
+**Do this before the sign-in step below, not after** — the admin console itself and the gateway's `/device` page (which its sign-in flow redirects to) only resolve and respond if you already have a route to their private subnets. Without the VPN connected, those pages will hang indefinitely with no error at all, which can look like the deployment itself is broken when it isn't.
 
 ## 2.4 Update the Okta redirect URI
 

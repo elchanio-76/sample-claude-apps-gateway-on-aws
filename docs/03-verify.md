@@ -2,7 +2,7 @@
 
 A quick end-to-end check that the deployment is genuinely working, not just "all resources show green in the console."
 
-**Prerequisite: connect the VPN first.** The gateway lives on a private subnet with no direct internet route, so both the admin console's sign-in flow (3.2) and the CLI sign-in (3.5) need a private network path to it. If you haven't already done [2.3 Download and connect the VPN profile](02-deploy.md) from the deploy guide, do that now — without it, step 3.2 will hang indefinitely with no error, which looks like the deployment is broken when it isn't.
+**Prerequisite: connect the VPN first.** The gateway and the admin console both live on private subnets with internal load balancers and no direct internet route, so the admin console's sign-in flow (3.2) and the CLI sign-in (3.5) both need a private network path. If you haven't already done [2.3 Download and connect the VPN profile](02-deploy.md) from the deploy guide, do that now — without it, step 3.2 will hang indefinitely with no error, which looks like the deployment is broken when it isn't. From the public internet, both hostnames should time out; that is expected.
 
 ## 3.1 Gateway health
 

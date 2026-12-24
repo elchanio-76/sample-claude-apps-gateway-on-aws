@@ -14,6 +14,7 @@ describe('DatabaseStack', () => {
     env: TEST_ENV,
     vpc: fixture.vpc,
     databaseSecurityGroup: fixture.databaseSecurityGroup,
+    privateSubnets: fixture.vpc.privateSubnets,
   });
   const template = Template.fromStack(stack);
 
@@ -37,6 +38,16 @@ describe('DatabaseStack', () => {
     template.hasResourceProperties('AWS::RDS::DBCluster', {
       DeletionProtection: false,
     });
+  });
+
+  test('places the database on the supplied private subnets only', () => {
+    const groups = Object.values(
+      template.findResources('AWS::RDS::DBSubnetGroup'),
+    );
+    expect(groups[0].Properties.SubnetIds).toHaveLength(2);
+    const subnetIds = JSON.stringify(groups[0].Properties.SubnetIds);
+    expect(subnetIds).toContain('PrivateSubnet');
+    expect(subnetIds).not.toContain('PublicSubnet');
   });
 
   test('creates the managed credentials and derived postgres URL secrets', () => {

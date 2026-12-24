@@ -9,6 +9,10 @@ import { Construct } from 'constructs';
 export interface DatabaseStackProps extends cdk.StackProps {
   readonly vpc: ec2.Vpc;
   readonly databaseSecurityGroup: ec2.SecurityGroup;
+  // The gateway's private subnet pair, passed explicitly rather than
+  // selected by subnet type: the VPC also has a dedicated admin-console
+  // private pair, and the database must not span it.
+  readonly privateSubnets: ec2.ISubnet[];
 }
 
 /**
@@ -41,7 +45,7 @@ export class DatabaseStack extends cdk.Stack {
     const subnetGroup = new rds.SubnetGroup(this, 'DbSubnetGroup', {
       vpc: props.vpc,
       description: 'Private subnets for the Claude gateway Aurora cluster',
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      vpcSubnets: { subnets: props.privateSubnets },
     });
 
     this.cluster = new rds.DatabaseCluster(this, 'GatewayDatabase', {

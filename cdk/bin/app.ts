@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import 'source-map-support/register';
 import * as cdk from 'aws-cdk-lib';
+import { isIP } from 'net';
 import { NetworkStack } from '../lib/network-stack';
 import { KeysStack } from '../lib/keys-stack';
 import {
@@ -36,6 +37,30 @@ const oidcIssuer = app.node.tryGetContext('oidcIssuer');
 const oidcClientId = app.node.tryGetContext('oidcClientId');
 const adminOktaGroupName = app.node.tryGetContext('adminOktaGroupName') ?? 'claude-gateway-admins';
 
+// Optional restriction on which on-premises ranges can reach the admin
+// console's private subnets. Accepts a comma-separated string from the CLI
+// or a list from cdk.json. Leave it unset while connectivity comes from
+// the bundled Client VPN, which source-NATs clients to VPC addresses.
+function parseCidrContext(value: unknown): string[] | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const entries = Array.isArray(value) ? value : String(value).split(',');
+  const cidrs = entries
+    .map((entry) => String(entry).trim())
+    .filter((entry) => entry.length > 0);
+  for (const cidr of cidrs) {
+    const match = /^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/.exec(cidr);
+    const prefix = match ? Number(match[2]) : -1;
+    if (!match || isIP(match[1]) !== 4 || prefix < 0 || prefix > 32) {
+      throw new Error(
+        `Invalid adminSourceCidrs entry "${cidr}". Use IPv4 CIDR notation, e.g. 10.20.0.0/16.`
+      );
+    }
+  }
+  return cidrs.length > 0 ? cidrs : undefined;
+}
+
+const adminSourceCidrs = parseCidrContext(app.node.tryGetContext('adminSourceCidrs'));
+
 if (!oidcIssuer || !oidcClientId) {
   throw new Error(
     'Missing required context values. Pass them with -c, e.g.:\n' +
@@ -68,7 +93,10 @@ if (!oidcClientSecretRaw) {
 }
 const oidcClientSecretValue = cdk.SecretValue.unsafePlainText(oidcClientSecretRaw);
 
-const network = new NetworkStack(app, 'ClaudeGatewayNetworkStack', { env });
+const network = new NetworkStack(app, 'ClaudeGatewayNetworkStack', {
+  env,
+  adminSourceCidrs,
+});
 
 // Customer-managed keys are created before the services that will use them.
 // 0.3 creates only the keys and their access boundaries; later steps attach
@@ -88,6 +116,7 @@ const database = new DatabaseStack(app, 'ClaudeGatewayDatabaseStack', {
   env,
   vpc: network.vpc,
   databaseSecurityGroup: network.databaseSecurityGroup,
+  privateSubnets: network.privateSubnets,
 });
 
 const secrets = new SecretsStack(app, 'ClaudeGatewaySecretsStack', {
@@ -120,11 +149,15 @@ const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {
   gatewayImageUri: buildMachine.gatewayImageUri,
 });
 
+// The console is private, on its own subnet pair: Express Mode provisions
+// an internal ALB, so admins reach it over the same private network path
+// as the gateway. The optional adminSourceCidrs context value adds a NACL
+// restricting which on-premises ranges can reach it.
 const adminConsole = new AdminConsoleStack(app, 'ClaudeGatewayAdminConsoleStack', {
   env,
   vpc: network.vpc,
   adminConsoleSecurityGroup: network.adminConsoleSecurityGroup,
-  publicSubnets: network.publicSubnets,
+  adminConsoleSubnets: network.adminConsoleSubnets,
   gatewayServiceArn: gateway.serviceArn,
   gatewayEndpoint: gateway.endpoint,
   gatewayTaskRoleArn: gateway.taskRoleArn,

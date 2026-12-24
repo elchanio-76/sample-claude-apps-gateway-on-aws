@@ -1,6 +1,6 @@
 # Implementation plan: regulated-FS deployment of the Claude apps gateway
 
-Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps).**
+Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets and optional admin-source NACL; AWS reachability checks deferred).**
 
 ## Target and constraints
 
@@ -83,6 +83,7 @@ These steps come from the regulatory target rather than from a tasklog category,
 - **Verify:** assertion tests check key rotation, key policies grant `logs.<region>.amazonaws.com` only on the intended log-group ARNs, and `prompt-data` has no `kms:Decrypt` grant for the admin console or gateway roles.
 
 **0.4 Move the admin console to private subnets.**
+- **Status:** done in code, tests and docs; AWS reachability verification deferred. Jest (47 tests), `npx tsc --noEmit`, and synth with and without `adminSourceCidrs` pass. The deployment checks below were not run: they need an AWS deployment and private connectivity, and `adminSourceCidrs` must stay unset while the bundled Client VPN source-NATs clients to VPC addresses. Re-run them once 0.6 provides source-preserving connectivity.
 - **Change:** add a dedicated private subnet pair for the console, separate from the gateway's, so network rules can treat it differently.
 - **Change:** pass those subnets to `AdminConsoleStack`, so Express Mode provisions an internal ALB.
 - **Change:** add an optional `adminSourceCidrs` context value. When set, only those on-premises ranges (e.g. an admin jump network) can reach the console's subnets, via a network ACL on the console subnets. App-level admin gating stays in place either way.
