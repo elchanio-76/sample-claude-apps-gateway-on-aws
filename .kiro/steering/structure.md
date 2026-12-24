@@ -6,7 +6,7 @@
 │   ├── .nvmrc                  # Node.js 26 major for nvm
 │   ├── bin/app.ts              # Composition root: creates and wires all 8 stacks
 │   ├── lib/
-│   │   ├── network-stack.ts    # VPC, public/gateway-private/console-private subnets, NAT, security groups, optional console NACL, VPC endpoints
+│   │   ├── network-stack.ts    # VPC, public/gateway-private/console-private subnets, NAT, security groups, VPC endpoints
 │   │   ├── keys-stack.ts       # Customer-managed KMS keys: platform, audit, prompt-data
 │   │   ├── log-group-names.ts  # Stable log group names shared by keys and service stacks
 │   │   ├── database-stack.ts   # Aurora Serverless v2 + postgres_url combiner custom resource

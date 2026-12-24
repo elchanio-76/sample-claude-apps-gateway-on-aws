@@ -12,7 +12,7 @@ This repository is a deployable reference architecture for Anthropic's Claude ap
 ## Product rules
 
 - Keep the gateway private. Express Mode chooses an internal load balancer based on private subnet routing; do not move it to public subnets.
-- The admin console is private by design, on a dedicated subnet pair with an internal load balancer. It is protected by gateway-enforced admin group membership (`claude-gateway-admins` by default), not by network placement alone. `adminSourceCidrs` may add a NACL restricting which on-premises ranges can reach it.
+- The admin console is private by design, on a dedicated subnet pair, with its hostname served by the shared internal Express Mode load balancer. It is protected by gateway-enforced admin group membership (`claude-gateway-admins` by default), not by network placement alone. Source-IP allowlisting is not configured; the shared ALB makes it an L7 concern.
 - Preserve per-admin attribution: gateway admin actions must audit as `oidc:<sub>`. The console's unverified JWT decoding is for UI gating only; the gateway is the authorization boundary.
 - Model catalog changes are ECS environment updates (`AVAILABLE_MODELS_RAW`) plus a gateway redeploy, not image rebuilds.
 - This is a reference/PoC deployment that favors easy setup and teardown. Production caveats belong explicitly in docs rather than being silently ignored.

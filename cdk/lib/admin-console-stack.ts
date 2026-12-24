@@ -34,16 +34,24 @@ export interface AdminConsoleStackProps extends cdk.StackProps {
 /**
  * The admin console: spend-limit management and model-access management,
  * deployed as its own ECS Express Mode service on a dedicated pair of
- * PRIVATE subnets, separate from the gateway's. Like the gateway, it has no
- * route to an internet gateway, so Express Mode provisions an INTERNAL
- * ALB: admins reach it over the same private network path as the gateway
- * (Client VPN today; Site-to-Site VPN or Transit Gateway in the target
- * architecture). Network placement is a second layer, not the authorization
- * boundary: the console is still gated by Okta group membership (checked by
- * the gateway itself on every admin API call, via `admin.admin_groups` in
- * gateway.yaml), and the optional `adminSourceCidrs` NACL can restrict which
- * on-premises ranges reach the console subnets at all. Every gateway API
- * call the console makes uses the signed-in admin's own gateway-issued
+ * PRIVATE subnets, separate from the gateway's. Its tasks have no route to
+ * an internet gateway, and Express Mode marks its ingress PRIVATE: admins
+ * reach it over the same private network path as the gateway (Client VPN
+ * today; Site-to-Site VPN or Transit Gateway in the target architecture).
+ *
+ * Express Mode shares one internal ALB per VPC across Express services, so
+ * the console hostname is served by the same ALB as the gateway, in the
+ * gateway's subnets. A NACL on the console subnets therefore cannot filter
+ * admin clients and would only block the ALB from reaching the tasks, so
+ * 0.4 deliberately has no source-IP allowlist. Restricting the console by
+ * source IP needs an L7 control on the shared ALB (for example AWS WAF
+ * with a host/source-IP rule); see the decision in PLAN.md 0.4.
+ *
+ * Network placement is a second layer, not the authorization boundary: the
+ * console is still gated by Okta group membership (checked by the gateway
+ * itself on every admin API call, via `admin.admin_groups` in gateway.yaml).
+ * Every gateway API call the console makes uses the signed-in admin's own
+ * gateway-issued
  * bearer token (obtained via the gateway's device-authorization flow, the
  * same one the CLI uses), so every spend-limit change audits as
  * `oidc:<sub>` in the gateway's own audit log -- the console itself holds
