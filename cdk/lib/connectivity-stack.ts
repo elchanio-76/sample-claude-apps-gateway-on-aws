@@ -495,11 +495,22 @@ export class ConnectivityStack extends cdk.Stack {
         action: 'describeVpnConnections',
         parameters: { VpnConnectionIds: [vpnConnection.ref] },
         physicalResourceId: customResources.PhysicalResourceId.of(`${vpnConnection.ref}-tunnel-telemetry`),
+        // The full response includes the customer gateway's XML
+        // configuration and exceeds CloudFormation's 4 KB custom-resource
+        // response limit. Return only the two tunnel addresses.
+        outputPaths: [
+          'VpnConnections.0.VgwTelemetry.0.OutsideIpAddress',
+          'VpnConnections.0.VgwTelemetry.1.OutsideIpAddress',
+        ],
       },
       onUpdate: {
         service: 'EC2',
         action: 'describeVpnConnections',
         parameters: { VpnConnectionIds: [vpnConnection.ref] },
+        outputPaths: [
+          'VpnConnections.0.VgwTelemetry.0.OutsideIpAddress',
+          'VpnConnections.0.VgwTelemetry.1.OutsideIpAddress',
+        ],
       },
       policy: customResources.AwsCustomResourcePolicy.fromStatements([
         new iam.PolicyStatement({
