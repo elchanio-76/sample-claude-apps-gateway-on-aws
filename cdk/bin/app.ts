@@ -6,23 +6,26 @@ import { KeysStack } from '../lib/keys-stack';
 import {
   ADMIN_CONSOLE_LOG_GROUP_NAME,
   GATEWAY_LOG_GROUP_NAME,
+  S2S_VPN_TUNNEL_LOG_GROUP_NAME,
 } from '../lib/log-group-names';
 import { DatabaseStack } from '../lib/database-stack';
 import { SecretsStack } from '../lib/secrets-stack';
 import { BuildMachineStack } from '../lib/build-machine-stack';
 import { GatewayStack } from '../lib/gateway-stack';
 import { AdminConsoleStack } from '../lib/admin-console-stack';
-import { VpnStack } from '../lib/vpn-stack';
+import {
+  ConnectivityMode,
+  ConnectivityStack,
+} from '../lib/connectivity-stack';
 import { applyComplianceChecks, applyComplianceSuppressions } from '../lib/compliance';
 
 const app = new cdk.App();
 
 // This reference architecture is a self-contained deployment: one VPC, one
 // Aurora cluster, and two ECS Express Mode services (the gateway and its
-// admin console). All five stacks below deploy into the same account and
-// region, so they're wired together with direct construct references
-// rather than cross-stack SSM parameters or exports -- simpler to read and
-// to tear down.
+// admin console). All stacks deploy into the same account and region, so
+// they are wired together with direct construct references rather than
+// cross-stack SSM parameters or exports -- simpler to read and to tear down.
 const env = {
   account: process.env.CDK_DEFAULT_ACCOUNT,
   region: process.env.CDK_DEFAULT_REGION,
@@ -68,20 +71,83 @@ if (!oidcClientSecretRaw) {
 }
 const oidcClientSecretValue = cdk.SecretValue.unsafePlainText(oidcClientSecretRaw);
 
+function contextList(name: string): string[] | undefined {
+  const value = app.node.tryGetContext(name);
+  if (value === undefined) {
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    return value.map(String);
+  }
+  return String(value)
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function contextBoolean(name: string, defaultValue: boolean): boolean {
+  const value = app.node.tryGetContext(name);
+  if (value === undefined) {
+    return defaultValue;
+  }
+  if (value === true || value === 'true') {
+    return true;
+  }
+  if (value === false || value === 'false') {
+    return false;
+  }
+  throw new Error(`Context value ${name} must be true or false.`);
+}
+
+// Private connectivity replaces the removed Client VPN. The dev/test
+// default is a two-tunnel Site-to-Site VPN; regulated customers can attach
+// an existing TGW (including their DX gateway) or wire their own landing-
+// zone networking. See PLAN.md 0.6 and docs/02-deploy.md.
+const connectivity = (app.node.tryGetContext('connectivity') ?? 's2s-vpn') as ConnectivityMode;
+if (!['s2s-vpn', 'tgw', 'none'].includes(connectivity)) {
+  throw new Error('connectivity must be one of: s2s-vpn, tgw, none.');
+}
+const onPremCidrs = contextList('onPremCidrs');
+const staticRoutes = contextBoolean('staticRoutes', false);
+const resolverInbound = contextBoolean('resolverInbound', false);
+const customerGatewayAsnRaw = app.node.tryGetContext('customerGatewayAsn');
+const customerGatewayAsn = customerGatewayAsnRaw === undefined
+  ? undefined
+  : Number(customerGatewayAsnRaw);
+const customerGatewayIp = app.node.tryGetContext('customerGatewayIp');
+const transitGatewayId = app.node.tryGetContext('transitGatewayId');
+
 const network = new NetworkStack(app, 'ClaudeGatewayNetworkStack', { env });
 
 // Customer-managed keys are created before the services that will use them.
 // 0.3 creates only the keys and their access boundaries; later steps attach
 // them to Aurora, Secrets Manager, ECR, log groups, CloudTrail and Bedrock
 // invocation logging. The audit key's CloudWatch Logs grant is scoped to
-// the stable log group names in log-group-names.ts; 0.6c and C6 add the
-// tunnel and OTEL log groups to that list.
+// the stable log group names in log-group-names.ts; C6 adds the OTEL log
+// group to this list.
 const keys = new KeysStack(app, 'ClaudeGatewayKeysStack', {
   env,
   auditLogGroupNames: [
     GATEWAY_LOG_GROUP_NAME,
     ADMIN_CONSOLE_LOG_GROUP_NAME,
+    S2S_VPN_TUNNEL_LOG_GROUP_NAME,
   ],
+});
+
+const connectivityStack = new ConnectivityStack(app, 'ClaudeGatewayConnectivityStack', {
+  env,
+  vpc: network.vpc,
+  privateSubnets: network.privateSubnets,
+  adminConsoleSubnets: network.adminConsoleSubnets,
+  platformKey: keys.platformKey,
+  auditKey: keys.auditKey,
+  mode: connectivity,
+  onPremCidrs,
+  customerGatewayIp,
+  customerGatewayAsn,
+  staticRoutes,
+  transitGatewayId,
+  resolverInbound,
 });
 
 const database = new DatabaseStack(app, 'ClaudeGatewayDatabaseStack', {
@@ -101,10 +167,7 @@ const secrets = new SecretsStack(app, 'ClaudeGatewaySecretsStack', {
 // x86_64 EC2 instance rather than locally via DockerImageAsset -- see
 // build-machine-stack.ts for why this is required, not optional, given
 // the gateway's own Dockerfile. It runs in a private subnet with no public
-// IP and uses the NAT gateway for outbound access. This instance is a
-// SEPARATE, one-time-use resource from the Client VPN endpoint below, which
-// exists for ongoing developer connectivity to the private gateway, not for
-// building images.
+// IP and uses the NAT gateway for outbound access.
 const buildMachine = new BuildMachineStack(app, 'ClaudeGatewayBuildMachineStack', {
   env,
   vpc: network.vpc,
@@ -120,6 +183,10 @@ const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {
   adminOktaGroupName,
   secrets: secrets.gatewaySecrets,
   gatewayImageUri: buildMachine.gatewayImageUri,
+  additionalSecurityGroups: connectivityStack.onPremIngressSecurityGroup
+    ? [connectivityStack.onPremIngressSecurityGroup]
+    : [],
+  onPremCidrs: connectivityStack.onPremCidrs,
 });
 
 // The console is private, on its own subnet pair: Express Mode marks its
@@ -137,18 +204,9 @@ const adminConsole = new AdminConsoleStack(app, 'ClaudeGatewayAdminConsoleStack'
   gatewayTaskDefinitionFamily: gateway.taskDefinitionFamily,
   sessionSecret: secrets.consoleSessionSecret,
   adminConsoleImageUri: buildMachine.adminConsoleImageUri,
-});
-
-// A self-contained AWS Client VPN endpoint (mutual TLS), so a stranger
-// deploying this repo has an actual way to reach the gateway's private
-// endpoint with no manual AWS console steps beyond the Okta setup this
-// repo already requires -- see vpn-stack.ts for the full rationale and
-// docs/02-deploy.md for how to download and import the generated .ovpn
-// profile into AWS's OpenVPN client.
-const vpn = new VpnStack(app, 'ClaudeGatewayVpnStack', {
-  env,
-  vpc: network.vpc,
-  privateSubnets: network.privateSubnets,
+  additionalSecurityGroups: connectivityStack.onPremIngressSecurityGroup
+    ? [connectivityStack.onPremIngressSecurityGroup]
+    : [],
 });
 
 applyComplianceChecks(app);
@@ -159,5 +217,5 @@ applyComplianceSuppressions({
   buildMachine,
   gateway,
   adminConsole,
-  vpn,
+  connectivity: connectivityStack,
 });

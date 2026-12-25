@@ -36,7 +36,7 @@ export interface ComplianceStacks {
   readonly buildMachine: cdk.Stack;
   readonly gateway: cdk.Stack;
   readonly adminConsole: cdk.Stack;
-  readonly vpn: cdk.Stack;
+  readonly connectivity: cdk.Stack;
 }
 
 // CDK's Lambda-backed custom resources and their provider framework
@@ -237,10 +237,37 @@ export function applyComplianceSuppressions(stacks: ComplianceStacks): void {
     },
   ]);
 
-  // PLAN 0.6a deletes this stack and both of its custom-resource Lambdas.
-  acknowledge(stacks.vpn, [
+  // PLAN 0.6 replaces the Client VPN with the ConnectivityStack. Its
+  // deploy-time tunnel-telemetry helper is CDK-managed, while the two PSK
+  // secrets deliberately have no automatic rotation: a new value must be
+  // coordinated with the customer gateway device or both tunnels drop.
+  acknowledge(stacks.connectivity, [
     ...iamBaseline,
     ...lambdaBaseline,
-    ...secretsBaseline,
+    {
+      id: 'AwsSolutions::AwsSolutions-SMG4',
+      reason:
+        'Site-to-Site VPN PSKs must be rotated in coordination with the customer gateway device. Automatic rotation would break both tunnels; PLAN 0.6c documents the manual procedure.',
+    },
+    {
+      id: 'NIST.800.53.R5::NIST.800.53.R5-SecretsManagerRotationEnabled',
+      reason:
+        'Site-to-Site VPN PSKs must be rotated in coordination with the customer gateway device. Automatic rotation would break both tunnels; PLAN 0.6c documents the manual procedure.',
+    },
+    {
+      id: 'NIST.800.53.R5::NIST.800.53.R5-CloudWatchAlarmAction',
+      reason:
+        "PLAN 0.6c creates the per-tunnel alarms; routing them to the security team's notification channel is the separate alarm-action work in PLAN B3.",
+    },
+    {
+      id: 'AwsSolutions::AwsSolutions-VPC3',
+      reason:
+        "PLAN 0.6c intentionally replaces the private subnets' allow-all NACL with explicit on-premises HTTPS, VPC service, return-traffic and ICMP entries. Egress stays open; 0.7 endpoints and 0.8 egress filtering narrow it later.",
+    },
+    {
+      id: 'CloudFormation-Validate::F0001',
+      reason:
+        'connectivity=none intentionally creates an empty ConnectivityStack; the customer supplies the private path in their landing zone (PLAN 0.6b).',
+    },
   ]);
 }

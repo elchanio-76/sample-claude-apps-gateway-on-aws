@@ -1,8 +1,8 @@
 # Claude Apps Gateway on AWS
 
-A complete, deployable reference architecture for running Anthropic's [Claude apps gateway](https://docs.claude.com/en/docs/claude-code/claude-apps-gateway) on AWS, fronting Amazon Bedrock — plus an admin console for spend-limit and model-access management, deployed by default.
+A complete, deployable reference architecture for running Anthropic's [Claude apps gateway](https://docs.claude.com/en/docs/claude-code/claude-apps-gateway) on AWS, fronting Amazon Bedrock — plus an admin console for spend-limit and model-access management and pluggable private connectivity, deployed by default.
 
-Everything here — the container images, the IAM policies, the Okta OIDC integration, the model-access mechanism — was built and proven end to end in a real AWS account before being packaged into this CDK app. It deploys from a clean account to a fully working gateway with one `cdk deploy --all`.
+Everything here — the container images, the IAM policies, the Okta OIDC integration, the model-access mechanism — was built and proven end to end in a real AWS account before being packaged into this CDK app. It deploys from a clean account to a fully working gateway with one `cdk deploy --all`; the command supplies the IdP and private-connectivity context values described in the deployment guide.
 
 ## Architecture
 
@@ -19,15 +19,15 @@ Eight CDK stacks, deployed together:
 | `ClaudeGatewayBuildMachineStack` | A temporary Linux x86_64 EC2 instance in a private subnet with no public IP that builds and pushes both container images, torn down automatically once the images are in ECR — this exists because the gateway's Dockerfile downloads an x86_64-only binary, and building locally on Apple Silicon produces an image Fargate can't run. |
 | `ClaudeGatewayStack` | The gateway itself: the image built by the build-machine stack, 3 IAM roles, and an `AWS::ECS::ExpressGatewayService` on the private subnets. |
 | `ClaudeGatewayAdminConsoleStack` | The admin console: same pattern as the gateway, on its own private subnets with private Express Mode ingress through the shared internal load balancer, wired to the gateway's real endpoint automatically. |
-| `ClaudeGatewayVpnStack` | A self-service AWS Client VPN endpoint with mutual TLS certificates generated inside the deploy and a ready-to-import `.ovpn` profile delivered via Secrets Manager — this is what actually lets you reach the private gateway. |
+| `ClaudeGatewayConnectivityStack` | Pluggable private connectivity selected by `-c connectivity=s2s-vpn\|tgw\|none`: a hardened two-tunnel Site-to-Site VPN (IKEv2, generated PSKs, KMS-encrypted logs, per-tunnel alarms), an attachment and on-premises routes for an existing Transit Gateway, or no resources when the customer wires connectivity themselves. |
 
-The gateway and the admin console are both private: their tasks run in private subnets with no direct internet route, and Express Mode serves their hostnames from a shared internal load balancer. The temporary build machine also runs in a private subnet with no public IP; it reaches the Claude release site and AWS APIs through NAT. Developers and admins reach them only over the private network path (the bundled Client VPN today). The admin console is still gated by Okta group membership, which the gateway checks on every admin API call; network placement is a second layer, not the authorization boundary. This design does not restrict admin source IPs: the shared ALB makes that an L7 concern, so a subnet NACL cannot do it. See [docs/02-deploy.md](docs/02-deploy.md#note-no-per-console-source-ip-allowlist).
+The gateway and the admin console are both private: their tasks run in private subnets with no direct internet route, and Express Mode serves their hostnames from a shared internal load balancer. The temporary build machine also runs in a private subnet with no public IP; it reaches the Claude release site and AWS APIs through NAT. Developers and admins reach the private endpoints over Site-to-Site VPN, a customer Transit Gateway/Direct Connect attachment, or the customer's own landing-zone networking, selected with the `connectivity` context value. The admin console is still gated by Okta group membership, which the gateway checks on every admin API call; network placement is a second layer, not the authorization boundary. This design does not restrict admin source IPs with an ALB rule: the shared ALB makes that an L7 concern, so a subnet NACL cannot do it. See [docs/02-deploy.md](docs/02-deploy.md#note-no-per-console-source-ip-allowlist).
 
 ## What's included
 
 - **The gateway**, containerized with the `claude` binary downloaded and cryptographically verified (GPG signature + SHA256 checksum against Anthropic's published manifest) at Docker build time — no pre-staged binary dependency.
 - **The admin console** (FastAPI + server-rendered HTML): an effective-spend dashboard, spend-limit CRUD, and model-access management — showing the live Anthropic model catalog from Bedrock, not a hardcoded list, and applying changes as a plain ECS parameter update with no image rebuild. See [docs/04-admin-console-guide.md](docs/04-admin-console-guide.md) for how this works and its auditability trade-offs.
-- **A self-service AWS Client VPN endpoint**, with its own mutual TLS certificate chain generated during the deploy and a ready-to-import `.ovpn` profile waiting in Secrets Manager — no separate PKI setup, no manual certificate handling.
+- **Pluggable private connectivity**, with a dev/test two-tunnel Site-to-Site VPN (IKEv2-only, AES-256-GCM, SHA-384+, DH groups 20+, generated PSKs in Secrets Manager, 400-day encrypted tunnel logs, and per-tunnel alarms), a Transit Gateway attachment for customers using DX/TGW, or `connectivity=none` for an existing landing zone. No Client VPN, shared `.ovpn` profile, or generated client CA remains.
 - **The full CDK app**, using AWS CDK's native `CfnExpressGatewayService` L1 construct — no hand-rolled `AwsCustomResource` needed for the ECS Express Mode service itself.
 
 ## Getting started
@@ -56,7 +56,7 @@ The admin console turns spend control and model access — normally a support ti
 
 ## Cost note
 
-This deploys billable resources: a NAT Gateway (~$0.045/hr + data processing), an Aurora Serverless v2 cluster (auto-pauses after 30 minutes idle, but isn't free while active), two ECS Express Mode services sharing an internal Application Load Balancer, and Bedrock inference charges based on actual usage. None of this is covered by AWS Free Tier. Use the [AWS Pricing Calculator](https://calculator.aws/) for an estimate specific to your expected usage, and see [docs/05-cleanup.md](docs/05-cleanup.md) when you're done evaluating it.
+This deploys billable resources: a NAT Gateway (~$0.045/hr + data processing), an Aurora Serverless v2 cluster (auto-pauses after 30 minutes idle, but isn't free while active), two ECS Express Mode services sharing an internal Application Load Balancer, the selected connectivity resources (a Site-to-Site VPN or Transit Gateway attachment), and Bedrock inference charges based on actual usage. None of this is covered by AWS Free Tier. Use the [AWS Pricing Calculator](https://calculator.aws/) for an estimate specific to your expected usage, and see [docs/05-cleanup.md](docs/05-cleanup.md) when you're done evaluating it.
 
 ## License
 

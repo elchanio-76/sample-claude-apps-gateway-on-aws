@@ -2,7 +2,7 @@
 
 A quick end-to-end check that the deployment is genuinely working, not just "all resources show green in the console."
 
-**Prerequisite: connect the VPN first.** The gateway and the admin console both live on private subnets with no direct internet route, and Express Mode serves their hostnames from a shared internal load balancer, so the admin console's sign-in flow (3.2) and the CLI sign-in (3.5) both need a private network path. If you haven't already done [2.3 Download and connect the VPN profile](02-deploy.md) from the deploy guide, do that now — without it, step 3.2 will hang indefinitely with no error, which looks like the deployment is broken when it isn't. From the public internet, both hostnames should time out; that is expected.
+**Prerequisite: private connectivity first.** The gateway and the admin console both live on private subnets with no direct internet route, and Express Mode serves their hostnames from a shared internal load balancer, so the admin console's sign-in flow (3.2) and the CLI sign-in (3.5) both need a private network path. Complete [2.3 Establish and verify private connectivity](02-deploy.md#23-establish-and-verify-private-connectivity) first, including both Site-to-Site VPN tunnels (or the TGW attachment) and the DNS/ingress gate. Without it, step 3.2 will hang indefinitely with no error, which looks like the deployment is broken when it isn't. From the public internet, both hostnames should time out; that is expected.
 
 ## 3.1 Gateway health
 
@@ -15,7 +15,7 @@ Expect `{"status":"ok"}` or similar from both endpoints. `/healthz` is liveness;
 
 ## 3.2 Admin console sign-in
 
-With the VPN connected:
+From a host behind the customer gateway (or connected through the TGW path):
 1. Open `https://<your-admin-console-endpoint>/signin` in a browser.
 2. Click through the device authorization flow — this hands off to your Okta sign-in page, then back to a device-code confirmation screen.
 3. Sign in with a user who is a member of your admin Okta group ([01-prerequisites.md](01-prerequisites.md)).
@@ -49,6 +49,6 @@ The CLI picks up the gateway URL from a **managed settings** file, not your pers
 }
 ```
 
-If your machine also has a user-level copy of this file (e.g. `~/Library/Application Support/ClaudeCode/managed-settings.json` on macOS), the **system-level file takes precedence** — editing only the user-level copy will silently have no effect. With the VPN still connected, open a new terminal, run `claude`, and `/login` (or the CLI's normal startup flow) should resolve to your gateway's URL. Confirm this on the "Trust gateway" prompt — it should show your actual gateway hostname, not a stale or unrelated one. Approve the device-authorization prompt the same way as 3.2, then run a simple prompt and confirm it completes. Then check the audit log again — you should see the inference call recorded with the model used and the actor's identity.
+If your machine also has a user-level copy of this file (e.g. `~/Library/Application Support/ClaudeCode/managed-settings.json` on macOS), the **system-level file takes precedence** — editing only the user-level copy will silently have no effect. With the private route still active, open a new terminal, run `claude`, and `/login` (or the CLI's normal startup flow) should resolve to your gateway's URL. Confirm this on the "Trust gateway" prompt — it should show your actual gateway hostname, not a stale or unrelated one. Approve the device-authorization prompt the same way as 3.2, then run a simple prompt and confirm it completes. Then check the audit log again — you should see the inference call recorded with the model used and the actor's identity.
 
 If all five of the above pass, the deployment is fully verified: authentication, spend-limit management, model-access management, and real inference through Bedrock.

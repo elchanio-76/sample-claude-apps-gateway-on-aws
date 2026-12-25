@@ -9,18 +9,16 @@
 │   │   ├── network-stack.ts    # VPC, public/gateway-private/console-private subnets, NAT, security groups, VPC endpoints
 │   │   ├── keys-stack.ts       # Customer-managed KMS keys: platform, audit, prompt-data
 │   │   ├── log-group-names.ts  # Stable log group names shared by keys and service stacks
+│   │   ├── connectivity-stack.ts # s2s-vpn, tgw, or none; hardening, NACLs, optional DNS resolver
 │   │   ├── database-stack.ts   # Aurora Serverless v2 + postgres_url combiner custom resource
 │   │   ├── secrets-stack.ts    # Generated JWT/admin/session secrets + external Okta secret
 │   │   ├── build-machine-stack.ts # Private x86_64 EC2 image builder (no public IP) and ECR repos
 │   │   ├── gateway-stack.ts    # Private gateway ECS Express service, IAM roles, URL fixer
 │   │   ├── admin-console-stack.ts # Private admin console ECS Express service, IAM, URL fixer
-│   │   ├── vpn-stack.ts        # Client VPN, generated certificates, .ovpn profile secret
 │   │   ├── compliance.ts      # cdk-nag packs and documented suppressions
 │   │   └── lambda/             # TypeScript Lambda handlers bundled by NodejsFunction
 │   │       ├── gateway-url-fixer.ts
-│   │       ├── admin-console-url-fixer.ts
-│   │       ├── vpn-cert-generator.ts
-│   │       └── vpn-profile-assembler.ts
+│   │       └── admin-console-url-fixer.ts
 │   ├── test/                   # Jest assertion tests, one file per stack
 │   ├── jest.config.js          # ts-jest config for cdk/test/
 │   ├── package.json            # npm scripts and dependency pins
@@ -52,8 +50,8 @@
 
 - `cdk/bin/app.ts` is the only place that assembles stacks. Add new cross-stack inputs as typed props on the receiving stack and pass existing construct attributes from the producing stack. It also attaches the cdk-nag checks in `cdk/lib/compliance.ts`.
 - Every stack has a snapshot-free Jest assertion test in `cdk/test/`; add or update the matching test when a stack changes. cdk-nag acknowledgments live only in `cdk/lib/compliance.ts`, each with a reason and the PLAN.md step or TASKLOG item that tracks it.
-- Stack deployment order is encoded by references: network, keys, database, secrets, build machine, gateway, admin console, VPN. Keep one concern per stack and avoid reaching into another stack's internals.
-- `KeysStack` owns the KMS keys and their policies. Its audit-key CloudWatch Logs grant is scoped to the exact log-group ARNs named in `log-group-names.ts`; extend `auditLogGroupNames` in `bin/app.ts` when 0.6c/C6 add tunnel and OTEL log groups. Never add gateway or console roles to the `prompt-data` key policy.
+- Stack deployment order is encoded by references: network, keys, connectivity, database, secrets, build machine, gateway, admin console. Keep one concern per stack and avoid reaching into another stack's internals.
+- `KeysStack` owns the KMS keys and their policies. Its audit-key CloudWatch Logs grant is scoped to the exact log-group ARNs named in `log-group-names.ts`; extend `auditLogGroupNames` in `bin/app.ts` when C6 adds the OTEL log group. Never add gateway or console roles to the `prompt-data` key policy. `ConnectivityStack` uses the `platform` key for PSK secrets and the `audit` key for the 400-day S2S tunnel log group.
 - Gateway runtime behavior belongs in `gateway/gateway.yaml` and `entrypoint.sh`; admin console behavior belongs in the Python modules, not in CDK. CDK should supply environment variables, secrets, IAM, and service shape.
 - The admin console's `main.py` owns HTTP routes. Put external calls in `gateway_client.py` and AWS-side model/ECS logic in `gateway_models.py`, keeping route handlers thin.
 - Gateway YAML `${VAR}` expansion only works for scalar positions. `availableModels` is a list, so `entrypoint.sh` performs the shell-level `AVAILABLE_MODELS_RAW` substitution into `/tmp/gateway-resolved.yaml`. Preserve this mechanism when editing model-access behavior.

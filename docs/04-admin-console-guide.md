@@ -2,7 +2,7 @@
 
 The admin console has three functions: an effective-spend dashboard, spend-limit management, and model-access management. This page covers how to use each, and — importantly — how their underlying mechanisms differ, since that difference affects auditability.
 
-The console is private, on its own subnet pair, and Express Mode serves its hostname from the same internal load balancer as the gateway. Reach it over the same private network path as the gateway (the Client VPN by default). Network placement does not replace the gateway's per-request admin-group checks. Source-IP allowlisting is not configured because the shared load balancer makes that an L7 concern.
+The console is private, on its own subnet pair, and Express Mode serves its hostname from the same internal load balancer as the gateway. Reach it over the same private network path as the gateway (Site-to-Site VPN or Transit Gateway, selected by the `connectivity` context). Network placement does not replace the gateway's per-request admin-group checks. Source-IP allowlisting is not configured on the shared load balancer because that is an L7 concern.
 
 ## Spend dashboard and limits
 

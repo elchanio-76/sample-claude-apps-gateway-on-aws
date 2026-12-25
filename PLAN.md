@@ -1,6 +1,6 @@
 # Implementation plan: regulated-FS deployment of the Claude apps gateway
 
-Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending).**
+Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 implemented (all connectivity modes, S2S hardening, resolver option, tests, and docs; live tunnel/DNS/on-premises reachability verification pending).**
 
 ## Target and constraints
 
@@ -98,12 +98,16 @@ These steps come from the regulatory target rather than from a tasklog category,
 
 **0.6 Replace Client VPN with pluggable private connectivity** [Q7, G3].
 
+**Status:** implemented; 51 CDK tests pass. `ConnectivityStack` supports `s2s-vpn`, `tgw`, and `none`; the Client VPN stack and certificate/profile Lambdas are deleted. S2S includes IKEv2-only hardened tunnels, Secrets Manager PSKs on the `platform` key, an audit-key-encrypted 400-day tunnel log group, per-tunnel alarms, on-premises routes, an additional Express ingress security group, private-subnet NACLs, and an optional inbound Route 53 Resolver endpoint. Live AWS work remains: deploy both tunnels, verify log delivery and failover, confirm the managed ALB security group accepts the on-premises sources, resolve/check the Express hostname from on-premises DNS, and complete `/readyz` plus device-flow login from the customer site.
+
 Developer identity comes from Entra at the application layer (gateway OIDC). With site-level connectivity the network layer no longer identifies individuals, which is acceptable because every audit record is already per-user.
 
 - **0.6a Remove Client VPN.**
+  - **Status:** done. `VpnStack`, its generated `.ovpn` secret/CA machinery, both VPN custom-resource Lambdas, their tests, and the old deploy-guide section are removed. Cleanup docs include the one-time `ClaudeGatewayVpnStack` deletion for existing deployments.
   - **Change:** delete `VpnStack`, the `vpn-cert-generator` and `vpn-profile-assembler` Lambdas, the `.ovpn` secret and the generated CA, and their docs (`docs/02` §2.3).
   - **Verify:** `cdk synth` contains no `AWS::EC2::ClientVpnEndpoint` and no ACM imports. Existing deployments: the stack deletes cleanly, and ACM certificates are removed.
 - **0.6b Add a `ConnectivityStack` with a `connectivity` context switch.**
+  - **Status:** done. `s2s-vpn` is the default. `onPremCidrs` is validated and required for both private modes. Dynamic BGP is the default; `staticRoutes=true` creates static VPN and VPC routes. `tgw` creates one attachment subnet per AZ and VPC routes. `none` creates no resources.
 
   | Value | Creates | Used by |
   |---|---|---|
@@ -114,15 +118,18 @@ Developer identity comes from Entra at the application layer (gateway OIDC). Wit
   - **Change:** `onPremCidrs` is required for `s2s-vpn` and `tgw`. It feeds the security-group and NACL rules in 0.6c.
   - **Verify:** an assertion test per mode checks the expected resources exist and the other modes' resources don't.
 - **0.6c Hardening for S2S VPN.**
+  - **Status:** implemented. Live verification pending.
   - **Change:** IKEv2 only, AES-256-GCM / SHA-384 or stronger, DH groups ≥ 20, pre-shared keys generated into Secrets Manager (KMS `platform`), not printed in outputs.
   - **Change:** turn on Site-to-Site VPN tunnel logging to a KMS-encrypted log group with 400-day retention.
   - **Change:** CloudWatch alarms on `TunnelState` for each tunnel.
   - **Verify:** `aws ec2 describe-vpn-connections` shows the tunnel options. Tunnel logs appear when a tunnel renegotiates. Taking one tunnel down fires the alarm, and traffic continues over the other tunnel.
 - **0.6d Ingress reachability gate (verify before building on it).**
+  - **Implementation:** the stack supplies an additional on-premises HTTPS security group to both Express services, adds explicit on-premises HTTPS rules to the gateway's Express-managed ALB security group, and adds private-subnet NACLs. `resolverInbound=true` adds the inbound Route 53 Resolver endpoint and DNS rules. The live gate remains open until AWS and a customer gateway are available.
   - **Open question 1:** Express Mode manages the ALB security groups. Check that they accept traffic from `onPremCidrs`, not only from the VPC CIDR. Client VPN NATs to VPC addresses, so the current setup never tested this. If they don't, find the supported way to add ingress rules (an extra security group in `networkConfiguration`, or a rule on the managed SG).
   - **Open question 2:** check that the Express Mode hostname (`*.ecs.<region>.on.aws`) resolves from on-premises DNS to the ALB's private IPs. If it doesn't, add a Route 53 Resolver inbound endpoint and document the conditional forwarder customers must configure.
   - **Verify:** from a host behind the dev/test customer gateway, `curl https://<gateway>/readyz` returns 200 and the CLI device-flow login completes.
 - **0.6e Dev/test customer gateway.**
+  - **Implementation:** docs/02 covers a strongSwan/libreswan host, the AWS device-sample configuration command, PSK retrieval, both tunnel checks, log/alarm checks, and the on-premises `/readyz` gate. Live tunnel-up verification remains pending.
   - **Change:** document the dev/test far end (a router or a small strongSwan/libreswan host with a static public IP) and the sample configuration downloaded with `aws ec2 get-vpn-connection-device-sample-configuration`.
   - **Verify:** both tunnels show `UP`, and 0.6d passes from that site.
 
