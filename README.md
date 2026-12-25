@@ -12,16 +12,16 @@ Eight CDK stacks, deployed together:
 
 | Stack | Contents |
 |---|---|
-| `ClaudeGatewayNetworkStack` | A dedicated VPC: 2 private subnets (gateway) + 2 public subnets (admin console), 1 NAT Gateway, VPC interface endpoints for Bedrock and Secrets Manager, and the 3 security groups tying it together. |
+| `ClaudeGatewayNetworkStack` | A dedicated VPC: 2 private subnets for the gateway, 2 dedicated private subnets for the admin console, and 2 public subnets that host only the NAT gateway, plus VPC interface endpoints for Bedrock and Secrets Manager and the 3 security groups tying it together. |
 | `ClaudeGatewayKeysStack` | Three customer-managed KMS keys with rotation and RETAIN: `platform` (Aurora, Secrets Manager, ECR), `audit` (gateway/console/VPN tunnel/OTEL log groups and CloudTrail), and `prompt-data` (Bedrock invocation logs only, with decrypt reserved for the break-glass investigator role). |
 | `ClaudeGatewayDatabaseStack` | Aurora Serverless v2 PostgreSQL (auto-pausing, encrypted at rest), with a Lambda-backed Custom Resource that safely derives a single `postgres_url` connection secret from RDS's own auto-managed credentials. |
 | `ClaudeGatewaySecretsStack` | Generated secrets for JWT signing, the admin API write key, and console session signing. The Okta client secret is a required deploy-time parameter (`-c oidcClientSecret=...`, see [docs/02-deploy.md](docs/02-deploy.md)) — the gateway validates its config at boot and treats it as required, so it isn't a fill-in-after-deploy placeholder. |
 | `ClaudeGatewayBuildMachineStack` | A temporary Linux x86_64 EC2 instance that builds and pushes both container images, torn down automatically once the images are in ECR — this exists because the gateway's Dockerfile downloads an x86_64-only binary, and building locally on Apple Silicon produces an image Fargate can't run. |
 | `ClaudeGatewayStack` | The gateway itself: the image built by the build-machine stack, 3 IAM roles, and an `AWS::ECS::ExpressGatewayService` on the private subnets. |
-| `ClaudeGatewayAdminConsoleStack` | The admin console: same pattern, on the public subnets, wired to the gateway's real endpoint automatically. |
+| `ClaudeGatewayAdminConsoleStack` | The admin console: same pattern as the gateway, on its own private subnets with private Express Mode ingress through the shared internal load balancer, wired to the gateway's real endpoint automatically. |
 | `ClaudeGatewayVpnStack` | A self-service AWS Client VPN endpoint with mutual TLS certificates generated inside the deploy and a ready-to-import `.ovpn` profile delivered via Secrets Manager — this is what actually lets you reach the private gateway. |
 
-The gateway is deliberately private (Express Mode provisions an internal load balancer for it, since its subnets have no direct internet route) — developers reach it only via the CLI's device-flow login. The admin console is deliberately public — it's gated by Okta group membership rather than network placement, so admins don't need VPN access just to manage spend limits.
+The gateway and the admin console are both private: their tasks run in private subnets with no direct internet route, and Express Mode serves their hostnames from a shared internal load balancer. Developers and admins reach them only over the private network path (the bundled Client VPN today). The admin console is still gated by Okta group membership, which the gateway checks on every admin API call; network placement is a second layer, not the authorization boundary. This design does not restrict admin source IPs: the shared ALB makes that an L7 concern, so a subnet NACL cannot do it. See [docs/02-deploy.md](docs/02-deploy.md#note-no-per-console-source-ip-allowlist).
 
 ## What's included
 
@@ -56,7 +56,7 @@ The admin console turns spend control and model access — normally a support ti
 
 ## Cost note
 
-This deploys billable resources: a NAT Gateway (~$0.045/hr + data processing), an Aurora Serverless v2 cluster (auto-pauses after 30 minutes idle, but isn't free while active), two ECS Express Mode services (each provisions its own Application Load Balancer), and Bedrock inference charges based on actual usage. None of this is covered by AWS Free Tier. Use the [AWS Pricing Calculator](https://calculator.aws/) for an estimate specific to your expected usage, and see [docs/05-cleanup.md](docs/05-cleanup.md) when you're done evaluating it.
+This deploys billable resources: a NAT Gateway (~$0.045/hr + data processing), an Aurora Serverless v2 cluster (auto-pauses after 30 minutes idle, but isn't free while active), two ECS Express Mode services sharing an internal Application Load Balancer, and Bedrock inference charges based on actual usage. None of this is covered by AWS Free Tier. Use the [AWS Pricing Calculator](https://calculator.aws/) for an estimate specific to your expected usage, and see [docs/05-cleanup.md](docs/05-cleanup.md) when you're done evaluating it.
 
 ## License
 

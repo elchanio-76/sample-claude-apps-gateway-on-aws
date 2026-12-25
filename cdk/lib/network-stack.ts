@@ -14,9 +14,15 @@ import { Construct } from 'constructs';
  *     vs. private ingress from the subnets' own routing, not an explicit
  *     flag. This matches the deployment guide's "deploy on your private
  *     network" requirement for the gateway.
- *   - 2 public subnets for the admin console, which is deliberately public
- *     (gated by Okta group membership, not network placement -- see
- *     admin-console-stack.ts and the design notes in the docs).
+ *   - 2 dedicated private subnets for the admin console, separate from the
+ *     gateway's so network rules can treat the two services differently.
+ *     They are also PRIVATE_WITH_EGRESS: the console calls the gateway's
+ *     internal ALB and AWS APIs, and until the interface endpoints in PLAN
+ *     0.7 exist it reaches the AWS APIs through NAT. Their routing has no
+ *     internet-gateway route, so Express Mode provisions an internal ALB
+ *     for the console too (PLAN 0.4).
+ *   - 2 public subnets that exist only for the NAT Gateway. No application
+ *     resource is placed in them.
  *   - A managed NAT Gateway (one, in the first public subnet) for the
  *     private subnets' egress. The original manual deployment this repo is
  *     based on used a self-managed NAT EC2 instance to cut cost; this public
@@ -30,7 +36,7 @@ import { Construct } from 'constructs';
 export class NetworkStack extends cdk.Stack {
   public readonly vpc: ec2.Vpc;
   public readonly privateSubnets: ec2.ISubnet[];
-  public readonly publicSubnets: ec2.ISubnet[];
+  public readonly adminConsoleSubnets: ec2.ISubnet[];
   public readonly gatewayTaskSecurityGroup: ec2.SecurityGroup;
   public readonly adminConsoleSecurityGroup: ec2.SecurityGroup;
   public readonly databaseSecurityGroup: ec2.SecurityGroup;
@@ -52,11 +58,24 @@ export class NetworkStack extends cdk.Stack {
           subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
           cidrMask: 24,
         },
+        {
+          name: 'admin-console',
+          subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
+          cidrMask: 24,
+        },
       ],
     });
 
-    this.privateSubnets = this.vpc.privateSubnets;
-    this.publicSubnets = this.vpc.publicSubnets;
+    // Select by subnet-group name, not `vpc.privateSubnets`: the latter
+    // returns every PRIVATE_WITH_EGRESS subnet, which now includes the
+    // admin console pair. Keeping these two lists separate is what lets the
+    // gateway, database, and VPN stay on their own subnets.
+    this.privateSubnets = this.vpc.selectSubnets({
+      subnetGroupName: 'private',
+    }).subnets;
+    this.adminConsoleSubnets = this.vpc.selectSubnets({
+      subnetGroupName: 'admin-console',
+    }).subnets;
 
     // --- Security groups ---
 

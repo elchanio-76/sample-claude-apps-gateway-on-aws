@@ -26,7 +26,7 @@ npx cdk deploy --all \
   -c adminOktaGroupName=claude-gateway-admins
 ```
 
-This builds and pushes two container images (the gateway and the admin console) on a temporary Linux x86_64 EC2 instance this deployment provisions for exactly that purpose — not locally on your machine — because the gateway's own Dockerfile downloads an x86_64-only binary; building it locally on an Apple Silicon Mac produces an image Fargate can't run at all. That instance is torn down automatically once the images are pushed. The gateway image tag is derived from the gateway source hash, so changing the Dockerfile, binary pin, or gateway config changes the image URI and makes CloudFormation replace the gateway tasks on redeploy. The full deploy order is: the network stack (VPC, subnets, NAT Gateway, security groups), the keys stack (customer-managed KMS keys), the database stack (Aurora Serverless v2 Postgres), the secrets stack, the build-machine stack, the gateway stack, the admin console stack, and the VPN stack. Expect this to take 25–35 minutes — most of it Aurora cluster creation, the build machine's Docker build/push cycle, and the two ECS Express Mode services provisioning their load balancers.
+This builds and pushes two container images (the gateway and the admin console) on a temporary Linux x86_64 EC2 instance this deployment provisions for exactly that purpose — not locally on your machine — because the gateway's own Dockerfile downloads an x86_64-only binary; building it locally on an Apple Silicon Mac produces an image Fargate can't run at all. That instance is torn down automatically once the images are pushed. The gateway image tag is derived from the gateway source hash, so changing the Dockerfile, binary pin, or gateway config changes the image URI and makes CloudFormation replace the gateway tasks on redeploy. The full deploy order is: the network stack (VPC, subnets, NAT Gateway, security groups), the keys stack (customer-managed KMS keys), the database stack (Aurora Serverless v2 Postgres), the secrets stack, the build-machine stack, the gateway stack, the admin console stack, and the VPN stack. Expect this to take 25–35 minutes — most of it Aurora cluster creation, the build machine's Docker build/push cycle, and the two ECS Express Mode services and their shared internal load balancer.
 
 The real Okta client secret is a required parameter here, passed the same way as `oidcIssuer` and `oidcClientId`, because the gateway validates its full configuration schema at boot and treats `client_secret` as required — an earlier design that deployed with an empty placeholder secret and asked you to fill it in afterward caused the gateway to crash-loop on every launch attempt, since ECS Express Mode gives up and CloudFormation rolls back the whole stack before there's ever a chance to patch it in.
 
@@ -47,7 +47,7 @@ The ECS Express Mode `Endpoint` attribute already includes the `https://` scheme
 
 ## 2.3 Download and connect the VPN profile
 
-The gateway is deliberately on a private subnet with no direct internet route (see [the architecture overview](../README.md#architecture)), so reaching it — including for the sign-in step below — requires a private network path. This deployment provisions its own [AWS Client VPN](https://docs.aws.amazon.com/vpn/latest/clientvpn-admin/) endpoint for exactly this, with a ready-to-import client profile, so you don't need to set one up by hand.
+The gateway and the admin console are both on private subnets with no direct internet route (see [the architecture overview](../README.md#architecture)), so reaching either one — including for the sign-in step below — requires a private network path. This deployment provisions its own [AWS Client VPN](https://docs.aws.amazon.com/vpn/latest/clientvpn-admin/) endpoint for exactly this, with a ready-to-import client profile, so you don't need to set one up by hand.
 
 1. Download the profile:
 
@@ -65,7 +65,11 @@ The gateway is deliberately on a private subnet with no direct internet route (s
 
 This endpoint uses **split-tunnel** mode, not full-tunnel — only traffic bound for this deployment's VPC goes through the VPN; everything else (including your browser's normal internet access) is unaffected. This matters later, in the sign-in step: full-tunnel mode would route your browser's redirect to Okta's public sign-in page through the tunnel too, where it isn't authorized, and the sign-in would silently hang with no visible error. If you ever see that symptom, check your VPN client is actually using the profile as generated and hasn't been reconfigured to full-tunnel.
 
-**Do this before the sign-in step below, not after** — the admin console's sign-in flow redirects your browser to the gateway's own `/device` page, which only resolves and responds if you already have a route to its private subnet. Without the VPN connected, that page will hang indefinitely with no error at all, which can look like the deployment itself is broken when it isn't.
+### Note: no per-console source-IP allowlist
+
+This step does not implement one. Express Mode shares a single internal Application Load Balancer per VPC across Express services, so the console's hostname is served from the gateway's subnets. A NACL on the console subnets therefore cannot distinguish console traffic, and would also block the shared ALB from reaching the console tasks. Access is controlled by private connectivity and by the gateway's admin-group checks on every admin API call. If source-IP allowlisting is required, add an L7 control on the shared ALB, such as AWS WAF with a rule matching the console hostname and the approved source ranges.
+
+**Do this before the sign-in step below, not after** — the admin console itself and the gateway's `/device` page (which its sign-in flow redirects to) only resolve and respond if you already have a route to their private subnets. Without the VPN connected, those pages will hang indefinitely with no error at all, which can look like the deployment itself is broken when it isn't.
 
 ## 2.4 Update the Okta redirect URI
 

@@ -1,4 +1,4 @@
-import { Template } from 'aws-cdk-lib/assertions';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 import { NetworkStack } from '../lib/network-stack';
 import { TEST_ENV, createTestApp } from './helpers';
 
@@ -7,10 +7,22 @@ describe('NetworkStack', () => {
   const stack = new NetworkStack(app, 'Network', { env: TEST_ENV });
   const template = Template.fromStack(stack);
 
-  test('creates a two-AZ VPC with public and private subnets and one NAT gateway', () => {
+  test('creates a two-AZ VPC with public and two private subnet pairs and one NAT gateway', () => {
     template.resourceCountIs('AWS::EC2::VPC', 1);
-    template.resourceCountIs('AWS::EC2::Subnet', 4);
+    template.resourceCountIs('AWS::EC2::Subnet', 6);
     template.resourceCountIs('AWS::EC2::NatGateway', 1);
+  });
+
+  test('keeps the gateway and admin console on separate private subnet pairs', () => {
+    expect(stack.privateSubnets).toHaveLength(2);
+    expect(stack.adminConsoleSubnets).toHaveLength(2);
+
+    // Only the two public subnets route to the internet gateway. Both
+    // private pairs route outbound traffic through NAT, which is what makes
+    // Express Mode provision internal load balancers for them.
+    const routes = Object.values(template.findResources('AWS::EC2::Route'));
+    expect(routes.filter((route) => route.Properties.GatewayId)).toHaveLength(2);
+    expect(routes.filter((route) => route.Properties.NatGatewayId)).toHaveLength(4);
   });
 
   test('creates the four security groups', () => {
@@ -30,6 +42,7 @@ describe('NetworkStack', () => {
     template.hasResourceProperties('AWS::EC2::VPCEndpoint', {
       VpcEndpointType: 'Interface',
       PrivateDnsEnabled: true,
+      SubnetIds: Match.arrayEquals([Match.anyValue(), Match.anyValue()]),
     });
   });
 });

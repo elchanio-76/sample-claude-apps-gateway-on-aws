@@ -14,7 +14,10 @@ import { ADMIN_CONSOLE_LOG_GROUP_NAME } from './log-group-names';
 export interface AdminConsoleStackProps extends cdk.StackProps {
   readonly vpc: ec2.Vpc;
   readonly adminConsoleSecurityGroup: ec2.SecurityGroup;
-  readonly publicSubnets: ec2.ISubnet[];
+  // Dedicated private subnets, separate from the gateway's. Their lack of
+  // an internet-gateway route is what makes Express Mode provision an
+  // internal ALB for the console.
+  readonly adminConsoleSubnets: ec2.ISubnet[];
   readonly gatewayServiceArn: string;
   // ECS Express Mode's Endpoint attribute already includes the https://
   // scheme, so consumers must use this value verbatim.
@@ -30,14 +33,25 @@ export interface AdminConsoleStackProps extends cdk.StackProps {
 
 /**
  * The admin console: spend-limit management and model-access management,
- * deployed as its own ECS Express Mode service, deliberately on PUBLIC
- * subnets -- unlike the gateway itself, which is private. This is a
- * conscious choice, not an oversight: the console is gated by Okta group
- * membership (checked by the gateway itself on every admin API call, via
- * `admin.admin_groups` in gateway.yaml), not by network placement, and
- * being publicly reachable means an admin doesn't need VPN/private-network
- * access just to manage spend limits or the model catalog. Every gateway
- * API call the console makes uses the signed-in admin's own gateway-issued
+ * deployed as its own ECS Express Mode service on a dedicated pair of
+ * PRIVATE subnets, separate from the gateway's. Its tasks have no route to
+ * an internet gateway, and Express Mode marks its ingress PRIVATE: admins
+ * reach it over the same private network path as the gateway (Client VPN
+ * today; Site-to-Site VPN or Transit Gateway in the target architecture).
+ *
+ * Express Mode shares one internal ALB per VPC across Express services, so
+ * the console hostname is served by the same ALB as the gateway, in the
+ * gateway's subnets. A NACL on the console subnets therefore cannot filter
+ * admin clients and would only block the ALB from reaching the tasks, so
+ * 0.4 deliberately has no source-IP allowlist. Restricting the console by
+ * source IP needs an L7 control on the shared ALB (for example AWS WAF
+ * with a host/source-IP rule); see the decision in PLAN.md 0.4.
+ *
+ * Network placement is a second layer, not the authorization boundary: the
+ * console is still gated by Okta group membership (checked by the gateway
+ * itself on every admin API call, via `admin.admin_groups` in gateway.yaml).
+ * Every gateway API call the console makes uses the signed-in admin's own
+ * gateway-issued
  * bearer token (obtained via the gateway's device-authorization flow, the
  * same one the CLI uses), so every spend-limit change audits as
  * `oidc:<sub>` in the gateway's own audit log -- the console itself holds
@@ -158,7 +172,7 @@ export class AdminConsoleStack extends cdk.Stack {
       memory: '2048',
       healthCheckPath: '/healthz',
       networkConfiguration: {
-        subnets: props.publicSubnets.map((s) => s.subnetId),
+        subnets: props.adminConsoleSubnets.map((s) => s.subnetId),
         securityGroups: [props.adminConsoleSecurityGroup.securityGroupId],
       },
       scalingTarget: {
@@ -250,7 +264,7 @@ export class AdminConsoleStack extends cdk.Stack {
 
     new cdk.CfnOutput(this, 'AdminConsoleEndpoint', {
       value: service.attrEndpoint,
-      description: 'The admin console URL. Publicly reachable; access is gated by Okta group membership, not network placement.',
+      description: 'The admin console URL. Reachable only from the private network; access is gated by Okta group membership.',
     });
   }
 }

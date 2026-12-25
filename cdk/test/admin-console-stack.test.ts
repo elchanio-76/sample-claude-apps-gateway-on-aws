@@ -15,7 +15,7 @@ describe('AdminConsoleStack', () => {
     env: TEST_ENV,
     vpc: fixture.vpc,
     adminConsoleSecurityGroup: fixture.adminConsoleSecurityGroup,
-    publicSubnets: fixture.vpc.publicSubnets,
+    adminConsoleSubnets: fixture.vpc.privateSubnets,
     gatewayServiceArn:
       'arn:aws:ecs:us-east-2:123456789012:express-gateway-service/gateway/abcdef',
     gatewayEndpoint: 'https://gateway.example.com',
@@ -28,14 +28,18 @@ describe('AdminConsoleStack', () => {
   });
   const template = Template.fromStack(stack);
 
-  test('runs one Express Mode service on the public subnets', () => {
-    // PLAN.md 0.4 moves the console to private subnets.
+  test('runs one Express Mode service on the dedicated private subnets', () => {
     template.resourceCountIs('AWS::ECS::ExpressGatewayService', 1);
+    const services = Object.values(
+      template.findResources('AWS::ECS::ExpressGatewayService'),
+    );
+    const network = services[0].Properties.NetworkConfiguration;
+    expect(network.Subnets).toHaveLength(2);
+    // The service must reference the private pair, never the public one.
+    expect(JSON.stringify(network.Subnets)).toContain('PrivateSubnet');
+    expect(JSON.stringify(network.Subnets)).not.toContain('PublicSubnet');
     template.hasResourceProperties('AWS::ECS::ExpressGatewayService', {
       HealthCheckPath: '/healthz',
-      NetworkConfiguration: {
-        Subnets: Match.arrayEquals([Match.anyValue(), Match.anyValue()]),
-      },
     });
   });
 

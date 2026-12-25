@@ -1,6 +1,6 @@
 # Implementation plan: regulated-FS deployment of the Claude apps gateway
 
-Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps).**
+Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB).**
 
 ## Target and constraints
 
@@ -83,11 +83,12 @@ These steps come from the regulatory target rather than from a tasklog category,
 - **Verify:** assertion tests check key rotation, key policies grant `logs.<region>.amazonaws.com` only on the intended log-group ARNs, and `prompt-data` has no `kms:Decrypt` grant for the admin console or gateway roles.
 
 **0.4 Move the admin console to private subnets.**
+- **Status:** done. Private subnet placement is implemented and verified in AWS: private Express ingress, no public task IPs, Internet timeout, private-network `/healthz` 200, unchanged Aurora and VPN placement. Deployment testing showed that Express Mode shares one internal ALB per VPC across Express services, so the planned `adminSourceCidrs` NACL could not work; source-IP enforcement was dropped from this step. Jest (42 tests), `npx tsc --noEmit`, and synth pass.
 - **Change:** add a dedicated private subnet pair for the console, separate from the gateway's, so network rules can treat it differently.
-- **Change:** pass those subnets to `AdminConsoleStack`, so Express Mode provisions an internal ALB.
-- **Change:** add an optional `adminSourceCidrs` context value. When set, only those on-premises ranges (e.g. an admin jump network) can reach the console's subnets, via a network ACL on the console subnets. App-level admin gating stays in place either way.
-- **Change:** update comments, README and docs that describe the console as public.
-- **Verify:** the console's ALB has scheme `internal`. From the Internet, its hostname fails to connect. From the on-premises side of the VPN, sign-in works. With `adminSourceCidrs` set, a host outside that range times out.
+- **Change:** pass those subnets to `AdminConsoleStack`, so Express Mode marks its ingress `PRIVATE`.
+- **Decision:** drop the `adminSourceCidrs` NACL. The console hostname is served by the shared ALB in the gateway's subnets, so a NACL on the console subnets cannot filter admin clients and would block the ALB from reaching the console tasks. Use an L7 control on the shared ALB (for example AWS WAF with a host/source-IP rule) if source allowlisting is required. App-level admin gating stays in place either way.
+- **Change:** update comments, README and docs that describe the console as public or as having its own ALB.
+- **Verify:** the console's ingress is `PRIVATE` and its task ENIs have no public IP. From the Internet, its hostname fails to connect. From the private network (a VPC host or the VPN), `/healthz` returns 200 and sign-in works when an IdP is configured. There is no source-IP test in 0.4.
 
 **0.5 Move the build machine to a private subnet.**
 - **Change:** set `vpcSubnets: PRIVATE_WITH_EGRESS` in `build-machine-stack.ts`, with no public IP. It still reaches the release site through NAT, and SSM through NAT or endpoints.

@@ -88,6 +88,7 @@ const database = new DatabaseStack(app, 'ClaudeGatewayDatabaseStack', {
   env,
   vpc: network.vpc,
   databaseSecurityGroup: network.databaseSecurityGroup,
+  privateSubnets: network.privateSubnets,
 });
 
 const secrets = new SecretsStack(app, 'ClaudeGatewaySecretsStack', {
@@ -120,11 +121,14 @@ const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {
   gatewayImageUri: buildMachine.gatewayImageUri,
 });
 
+// The console is private, on its own subnet pair: Express Mode marks its
+// ingress private, so admins reach it over the same private network path
+// as the gateway.
 const adminConsole = new AdminConsoleStack(app, 'ClaudeGatewayAdminConsoleStack', {
   env,
   vpc: network.vpc,
   adminConsoleSecurityGroup: network.adminConsoleSecurityGroup,
-  publicSubnets: network.publicSubnets,
+  adminConsoleSubnets: network.adminConsoleSubnets,
   gatewayServiceArn: gateway.serviceArn,
   gatewayEndpoint: gateway.endpoint,
   gatewayTaskRoleArn: gateway.taskRoleArn,
