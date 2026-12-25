@@ -166,11 +166,13 @@ const secrets = new SecretsStack(app, 'ClaudeGatewaySecretsStack', {
 // Builds and pushes both container images on a real, temporary Linux
 // x86_64 EC2 instance rather than locally via DockerImageAsset -- see
 // build-machine-stack.ts for why this is required, not optional, given
-// the gateway's own Dockerfile. It runs in a private subnet with no public
-// IP and uses the NAT gateway for outbound access.
+// the gateway's own Dockerfile. The builder Lambda launches the instance
+// in a private subnet with no public IP, uses the NAT gateway for
+// outbound access, and terminates it as soon as the build finishes.
 const buildMachine = new BuildMachineStack(app, 'ClaudeGatewayBuildMachineStack', {
   env,
   vpc: network.vpc,
+  privateSubnets: network.privateSubnets,
 });
 
 const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {

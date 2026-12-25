@@ -91,7 +91,7 @@ These steps come from the regulatory target rather than from a tasklog category,
 - **Verify:** the console's ingress is `PRIVATE` and its task ENIs have no public IP. From the Internet, its hostname fails to connect. From the private network (a VPC host or the VPN), `/healthz` returns 200 and sign-in works when an IdP is configured. There is no source-IP test in 0.4.
 
 **0.5 Move the build machine to a private subnet.**
-- **Status:** private placement verified in the 2026-12-25 live test: the instance had no public IP. The build instance uses `PRIVATE_WITH_EGRESS` and explicitly disables public IP assignment. An assertion test checks both properties. `npm test` (43 tests), `npx tsc --noEmit`, and `npx cdk synth` with cdk-nag all pass. The live test also found that the instance remains running after the image build; cleanup is tracked in TASKLOG G17.
+- **Status:** private placement verified in the 2026-12-25 live test: the instance had no public IP. The build instance uses `PRIVATE_WITH_EGRESS` and explicitly disables public IP assignment. An assertion test checks both properties. `npm test` (43 tests), `npx tsc --noEmit`, and `npx cdk synth` with cdk-nag all pass. The live test also found that the instance remained running after the image build; TASKLOG G17 is fixed: the builder Lambda now launches a temporary instance per build and terminates it when the build finishes.
 - **Change:** set `vpcSubnets: PRIVATE_WITH_EGRESS` in `build-machine-stack.ts`, with no public IP. It still reaches the release site through NAT, and SSM through NAT or endpoints.
 - **Verify:** the instance has no public IP. The image build and push still succeeds.
 - **Verify:** `aws ec2 describe-instances` during the build shows `PublicIpAddress` absent.

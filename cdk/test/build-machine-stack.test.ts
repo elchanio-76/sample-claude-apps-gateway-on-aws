@@ -13,14 +13,20 @@ describe('BuildMachineStack', () => {
   const stack = new BuildMachineStack(app, 'BuildMachine', {
     env: TEST_ENV,
     vpc: fixture.vpc,
+    privateSubnets: fixture.vpc.privateSubnets,
   });
   const template = Template.fromStack(stack);
 
-  test('creates one x86_64 build instance using the AL2023 SSM parameter', () => {
-    template.resourceCountIs('AWS::EC2::Instance', 1);
-    template.hasResourceProperties('AWS::EC2::Instance', {
-      InstanceType: 't3.small',
-      ImageId: {
+  test('does not leave a long-lived build instance in the stack', () => {
+    // The builder Lambda launches and terminates the instance per build;
+    // keeping an AWS::EC2::Instance here was the G17 leak.
+    template.resourceCountIs('AWS::EC2::Instance', 0);
+    template.resourceCountIs('AWS::IAM::InstanceProfile', 1);
+  });
+
+  test('passes the AL2023 x86_64 SSM parameter to the image builder', () => {
+    template.hasResourceProperties('AWS::CloudFormation::CustomResource', {
+      amiId: {
         Ref: Match.stringLikeRegexp(
           '^SsmParameterValueawsserviceamiamazonlinuxlatestal2023amikerneldefaultx8664',
         ),
@@ -28,30 +34,48 @@ describe('BuildMachineStack', () => {
     });
   });
 
-  test('requires IMDSv2 through the instance launch template', () => {
-    template.hasResourceProperties('AWS::EC2::LaunchTemplate', {
-      LaunchTemplateData: {
-        MetadataOptions: {
-          HttpTokens: 'required',
-        },
+  test('launches the build instance into a private subnet', () => {
+    const customResources = Object.values(
+      template.findResources('AWS::CloudFormation::CustomResource'),
+    );
+    expect(customResources).toHaveLength(1);
+
+    const subnetReference = JSON.stringify(customResources[0].Properties.subnetId);
+    expect(subnetReference).toContain('PrivateSubnet');
+    expect(subnetReference).not.toContain('PublicSubnet');
+  });
+
+  test('launches without a public IP and with IMDSv2 required', () => {
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Code: {
+        ZipFile: Match.stringLikeRegexp('AssociatePublicIpAddress: false'),
+      },
+    });
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Code: {
+        ZipFile: Match.stringLikeRegexp("HttpTokens: 'required'"),
       },
     });
   });
 
-  test('places the build instance in a private subnet with no public IP', () => {
-    const instances = Object.values(
-      template.findResources('AWS::EC2::Instance'),
-    );
-    expect(instances).toHaveLength(1);
-
-    const instance = instances[0].Properties;
-    const networkInterface = instance.NetworkInterfaces?.[0];
-    expect(networkInterface).toBeDefined();
-    expect(networkInterface.AssociatePublicIpAddress).toBe(false);
-
-    const subnetReference = JSON.stringify(networkInterface.SubnetId);
-    expect(subnetReference).toContain('PrivateSubnet');
-    expect(subnetReference).not.toContain('PublicSubnet');
+  test('terminates the instance after the build and on stack deletion', () => {
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Code: {
+        ZipFile: Match.stringLikeRegexp('RunInstancesCommand'),
+      },
+    });
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Code: {
+        ZipFile: Match.stringLikeRegexp('TerminateInstancesCommand'),
+      },
+    });
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Code: {
+        ZipFile: Match.stringLikeRegexp(
+          "InstanceInitiatedShutdownBehavior: 'terminate'",
+        ),
+      },
+    });
   });
 
   test('creates ECR repositories for both images with scan-on-push', () => {
