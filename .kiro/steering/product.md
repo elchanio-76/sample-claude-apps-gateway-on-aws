@@ -16,3 +16,4 @@ This repository is a deployable reference architecture for Anthropic's Claude ap
 - Preserve per-admin attribution: gateway admin actions must audit as `oidc:<sub>`. The console's unverified JWT decoding is for UI gating only; the gateway is the authorization boundary.
 - Model catalog changes are ECS environment updates (`AVAILABLE_MODELS_RAW`) plus a gateway redeploy, not image rebuilds.
 - This is a reference/PoC deployment that favors easy setup and teardown. Production caveats belong explicitly in docs rather than being silently ignored.
+- **Ephemeral tests leave no billable remnants.** For disposable test deployments, teardown includes the temporary customer-gateway resources, the retained VPN tunnel log group, and the `KeysStack` KMS keys. Capture the key ARNs before `cdk destroy`, then schedule the keys for deletion; they are not billed while pending deletion. Keep the RETAIN behavior for environments whose encrypted data or audit logs must be preserved.
