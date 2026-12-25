@@ -56,7 +56,7 @@ The admin console turns spend control and model access — normally a support ti
 
 ## Cost note
 
-This deploys billable resources: a NAT Gateway (~$0.045/hr + data processing), an Aurora Serverless v2 cluster (auto-pauses after 30 minutes idle, but isn't free while active), two ECS Express Mode services sharing an internal Application Load Balancer, the selected connectivity resources (a Site-to-Site VPN or Transit Gateway attachment), and Bedrock inference charges based on actual usage. None of this is covered by AWS Free Tier. Use the [AWS Pricing Calculator](https://calculator.aws/) for an estimate specific to your expected usage, and see [docs/05-cleanup.md](docs/05-cleanup.md) when you're done evaluating it.
+This deploys billable resources: a NAT Gateway (~$0.045/hr + data processing), an Aurora Serverless v2 cluster (auto-pauses after 30 minutes idle, but isn't free while active), two ECS Express Mode services sharing an internal Application Load Balancer, the selected connectivity resources (a Site-to-Site VPN or Transit Gateway attachment), and Bedrock inference charges based on actual usage. None of this is covered by AWS Free Tier. Use the [AWS Pricing Calculator](https://calculator.aws/) for an estimate specific to your expected usage, and see [docs/05-cleanup.md](docs/05-cleanup.md) when you're done evaluating it. For a disposable test deployment, follow that guide's ephemeral teardown steps too: `cdk destroy` alone leaves the KMS keys and VPN tunnel log group behind.
 
 ## License
 
