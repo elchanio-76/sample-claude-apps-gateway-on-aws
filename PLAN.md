@@ -1,6 +1,6 @@
 # Implementation plan: regulated-FS deployment of the Claude apps gateway
 
-Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB).**
+Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending).**
 
 ## Target and constraints
 
@@ -91,6 +91,7 @@ These steps come from the regulatory target rather than from a tasklog category,
 - **Verify:** the console's ingress is `PRIVATE` and its task ENIs have no public IP. From the Internet, its hostname fails to connect. From the private network (a VPC host or the VPN), `/healthz` returns 200 and sign-in works when an IdP is configured. There is no source-IP test in 0.4.
 
 **0.5 Move the build machine to a private subnet.**
+- **Status:** implemented; live AWS verification pending. The build instance uses `PRIVATE_WITH_EGRESS` and explicitly disables public IP assignment. An assertion test checks both properties. `npm test` (43 tests), `npx tsc --noEmit`, and `npx cdk synth` with cdk-nag all pass. No deployment was run while implementing this step.
 - **Change:** set `vpcSubnets: PRIVATE_WITH_EGRESS` in `build-machine-stack.ts`, with no public IP. It still reaches the release site through NAT, and SSM through NAT or endpoints.
 - **Verify:** the instance has no public IP. The image build and push still succeeds.
 - **Verify:** `aws ec2 describe-instances` during the build shows `PublicIpAddress` absent.

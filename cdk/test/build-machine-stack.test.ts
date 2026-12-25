@@ -38,6 +38,22 @@ describe('BuildMachineStack', () => {
     });
   });
 
+  test('places the build instance in a private subnet with no public IP', () => {
+    const instances = Object.values(
+      template.findResources('AWS::EC2::Instance'),
+    );
+    expect(instances).toHaveLength(1);
+
+    const instance = instances[0].Properties;
+    const networkInterface = instance.NetworkInterfaces?.[0];
+    expect(networkInterface).toBeDefined();
+    expect(networkInterface.AssociatePublicIpAddress).toBe(false);
+
+    const subnetReference = JSON.stringify(networkInterface.SubnetId);
+    expect(subnetReference).toContain('PrivateSubnet');
+    expect(subnetReference).not.toContain('PublicSubnet');
+  });
+
   test('creates ECR repositories for both images with scan-on-push', () => {
     template.resourceCountIs('AWS::ECR::Repository', 2);
     template.hasResourceProperties('AWS::ECR::Repository', {

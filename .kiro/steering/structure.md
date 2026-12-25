@@ -11,7 +11,7 @@
 │   │   ├── log-group-names.ts  # Stable log group names shared by keys and service stacks
 │   │   ├── database-stack.ts   # Aurora Serverless v2 + postgres_url combiner custom resource
 │   │   ├── secrets-stack.ts    # Generated JWT/admin/session secrets + external Okta secret
-│   │   ├── build-machine-stack.ts # Temporary x86_64 EC2 image builder and ECR repos
+│   │   ├── build-machine-stack.ts # Private x86_64 EC2 image builder (no public IP) and ECR repos
 │   │   ├── gateway-stack.ts    # Private gateway ECS Express service, IAM roles, URL fixer
 │   │   ├── admin-console-stack.ts # Private admin console ECS Express service, IAM, URL fixer
 │   │   ├── vpn-stack.ts        # Client VPN, generated certificates, .ovpn profile secret
@@ -57,5 +57,5 @@
 - Gateway runtime behavior belongs in `gateway/gateway.yaml` and `entrypoint.sh`; admin console behavior belongs in the Python modules, not in CDK. CDK should supply environment variables, secrets, IAM, and service shape.
 - The admin console's `main.py` owns HTTP routes. Put external calls in `gateway_client.py` and AWS-side model/ECS logic in `gateway_models.py`, keeping route handlers thin.
 - Gateway YAML `${VAR}` expansion only works for scalar positions. `availableModels` is a list, so `entrypoint.sh` performs the shell-level `AVAILABLE_MODELS_RAW` substitution into `/tmp/gateway-resolved.yaml`. Preserve this mechanism when editing model-access behavior.
-- Images are built on the build-machine stack, not with CDK `DockerImageAsset`. Changing Dockerfiles affects what that instance builds; verify image architecture and boot behavior.
+- Images are built on the build-machine stack, not with CDK `DockerImageAsset`. The build instance uses `PRIVATE_WITH_EGRESS` subnets with public IP assignment disabled. Changing Dockerfiles affects what that instance builds; verify image architecture and boot behavior.
 - `cdk/cdk.out/`, `cdk/cdk.context.json`, Python caches/virtualenvs, and generated VPN/certificate files are local artifacts. `SPEC.md` and `docs/trying-out-a-deployed-gateway.md` are intentionally untracked.

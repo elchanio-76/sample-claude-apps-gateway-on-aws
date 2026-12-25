@@ -210,6 +210,11 @@ export function applyComplianceSuppressions(stacks: ComplianceStacks): void {
       reason:
         'The build machine must be terminable by normal stack teardown; termination protection would break the design.',
     },
+    {
+      id: 'NIST.800.53.R5::NIST.800.53.R5-EC2InstancesInVPC',
+      reason:
+        'False positive in cdk-nag 3.1.0: the rule reads only CfnInstance.subnetId, while CDK places the subnet under networkInterfaces when public IP assignment is explicitly disabled. The build instance uses PRIVATE_WITH_EGRESS and the build-machine test asserts a private subnet with no public IP (PLAN 0.5).',
+    },
   ]);
 
   acknowledge(stacks.gateway, [
