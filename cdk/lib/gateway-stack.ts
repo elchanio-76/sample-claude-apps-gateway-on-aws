@@ -23,6 +23,12 @@ export interface GatewayStackProps extends cdk.StackProps {
   // locally via DockerImageAsset -- see build-machine-stack.ts for why
   // this is required, not optional, for this particular Dockerfile.
   readonly gatewayImageUri: string;
+  // Additional ingress path supplied by ConnectivityStack in s2s-vpn/tgw
+  // modes. Omitted in `none` mode.
+  readonly additionalSecurityGroups?: ec2.ISecurityGroup[];
+  // On-premises sources that must reach the shared internal ALB. Used to
+  // add explicit rules to the Express-managed ALB security group.
+  readonly onPremCidrs?: string[];
 }
 
 /**
@@ -150,7 +156,12 @@ export class GatewayStack extends cdk.Stack {
       healthCheckPath: '/healthz',
       networkConfiguration: {
         subnets: props.privateSubnets.map((s) => s.subnetId),
-        securityGroups: [props.gatewayTaskSecurityGroup.securityGroupId],
+        securityGroups: [
+          props.gatewayTaskSecurityGroup.securityGroupId,
+          ...(props.additionalSecurityGroups ?? []).map(
+            (securityGroup) => securityGroup.securityGroupId,
+          ),
+        ],
       },
       scalingTarget: {
         minTaskCount: 1,
@@ -187,6 +198,36 @@ export class GatewayStack extends cdk.Stack {
         ],
       },
     });
+
+    // Express Mode owns the internal ALB security group. In private-network
+    // modes the client source addresses are the on-premises CIDRs, not the
+    // VPC CIDR (Client VPN used to NAT them). Add explicit ingress rules to
+    // the managed security group; the ECS `AmazonECSManaged=true` tag is
+    // left untouched so the service can continue to manage the resource.
+    // The admin console shares this ALB, so its host is covered by the same
+    // rules; adding the same rule from the console stack would conflict.
+    if (props.onPremCidrs && props.onPremCidrs.length > 0) {
+      const albSecurityGroupId = cdk.Fn.select(
+        1,
+        cdk.Fn.split(
+          '/',
+          cdk.Fn.select(
+            0,
+            service.attrEcsManagedResourceArnsIngressPathLoadBalancerSecurityGroups,
+          ),
+        ),
+      );
+      props.onPremCidrs.forEach((cidr, index) => {
+        new ec2.CfnSecurityGroupIngress(this, `OnPremAlbIngress${index}`, {
+          groupId: albSecurityGroupId,
+          ipProtocol: 'tcp',
+          fromPort: 443,
+          toPort: 443,
+          cidrIp: cidr,
+          description: `Allow HTTPS from on-premises CIDR ${cidr}`,
+        });
+      });
+    }
 
     this.serviceArn = service.attrServiceArn;
     this.endpoint = service.attrEndpoint;

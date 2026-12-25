@@ -35,9 +35,9 @@ export interface BuildMachineStackProps extends cdk.StackProps {
  * no SSH key pair, no inbound network access at all) for exactly this
  * reason, rather than relying on QEMU cross-architecture emulation (slower,
  * and was a contributing source of "is this hung or just slow" confusion
- * earlier in this project). This build machine is UNRELATED to any Client
- * VPN endpoint a real deployment might add for developer connectivity to
- * the private gateway -- those are two independent pieces of
+ * earlier in this project). This build machine is UNRELATED to the
+ * Site-to-Site VPN or Transit Gateway that supplies developer connectivity
+ * to the private gateway -- those are two independent pieces of
  * infrastructure in the manual predecessor this repo is based on, so this
  * build machine has no reason to stay running after the images are built,
  * and is torn down automatically as part of this stack's own Custom
@@ -282,11 +282,11 @@ export class BuildMachineStack extends cdk.Stack {
     // The build machine is torn down as an ordinary part of this stack's
     // own lifecycle (an EC2 instance CDK resource, deleted on
     // `cdk destroy` like anything else) -- it has no reason to persist
-    // once the images are pushed, and is unrelated to any Client VPN
-    // endpoint a real deployment might separately add for developer
-    // connectivity to the private gateway. See docs/02-deploy.md.
+    // once the images are pushed, and is unrelated to any private
+    // connectivity a real deployment might separately add for developer
+    // access to the private gateway. See docs/02-deploy.md.
     new cdk.CfnOutput(this, 'BuildMachineNote', {
-      value: `This deployment provisioned a temporary EC2 build machine (${buildInstance.instanceId}) in a private subnet with no public IP to build and push the gateway and admin console container images on a real Linux x86_64 host -- required because the gateway's own Dockerfile downloads an x86_64-only binary. This instance is torn down automatically as part of the normal CloudFormation stack lifecycle and is unrelated to developer VPN connectivity (see docs/02-deploy.md).`,
+      value: `This deployment provisioned a temporary EC2 build machine (${buildInstance.instanceId}) in a private subnet with no public IP to build and push the gateway and admin console container images on a real Linux x86_64 host -- required because the gateway's own Dockerfile downloads an x86_64-only binary. This instance is torn down automatically as part of the normal CloudFormation stack lifecycle and is unrelated to developer private connectivity (see docs/02-deploy.md).`,
     });
     new cdk.CfnOutput(this, 'GatewayImageUri', { value: this.gatewayImageUri });
     new cdk.CfnOutput(this, 'AdminConsoleImageUri', { value: this.adminConsoleImageUri });

@@ -29,6 +29,9 @@ export interface AdminConsoleStackProps extends cdk.StackProps {
   // Built by BuildMachineStack on a real Linux x86_64 EC2 instance -- see
   // build-machine-stack.ts and gateway-stack.ts's gatewayImageUri comment.
   readonly adminConsoleImageUri: string;
+  // Additional ingress path supplied by ConnectivityStack in s2s-vpn/tgw
+  // modes. Omitted in `none` mode.
+  readonly additionalSecurityGroups?: ec2.ISecurityGroup[];
 }
 
 /**
@@ -36,8 +39,8 @@ export interface AdminConsoleStackProps extends cdk.StackProps {
  * deployed as its own ECS Express Mode service on a dedicated pair of
  * PRIVATE subnets, separate from the gateway's. Its tasks have no route to
  * an internet gateway, and Express Mode marks its ingress PRIVATE: admins
- * reach it over the same private network path as the gateway (Client VPN
- * today; Site-to-Site VPN or Transit Gateway in the target architecture).
+ * reach it over the same private network path as the gateway (Site-to-Site
+ * VPN or Transit Gateway, selected by the connectivity context value).
  *
  * Express Mode shares one internal ALB per VPC across Express services, so
  * the console hostname is served by the same ALB as the gateway, in the
@@ -173,7 +176,12 @@ export class AdminConsoleStack extends cdk.Stack {
       healthCheckPath: '/healthz',
       networkConfiguration: {
         subnets: props.adminConsoleSubnets.map((s) => s.subnetId),
-        securityGroups: [props.adminConsoleSecurityGroup.securityGroupId],
+        securityGroups: [
+          props.adminConsoleSecurityGroup.securityGroupId,
+          ...(props.additionalSecurityGroups ?? []).map(
+            (securityGroup) => securityGroup.securityGroupId,
+          ),
+        ],
       },
       scalingTarget: {
         minTaskCount: 1,

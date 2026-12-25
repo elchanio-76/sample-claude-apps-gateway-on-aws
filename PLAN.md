@@ -1,6 +1,6 @@
 # Implementation plan: regulated-FS deployment of the Claude apps gateway
 
-Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending).**
+Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 done (customer-gateway tunnels, failover, on-premises reachability, and alarms live-verified; device-flow sign-in deferred).**
 
 ## Target and constraints
 
@@ -91,19 +91,23 @@ These steps come from the regulatory target rather than from a tasklog category,
 - **Verify:** the console's ingress is `PRIVATE` and its task ENIs have no public IP. From the Internet, its hostname fails to connect. From the private network (a VPC host or the VPN), `/healthz` returns 200 and sign-in works when an IdP is configured. There is no source-IP test in 0.4.
 
 **0.5 Move the build machine to a private subnet.**
-- **Status:** implemented; live AWS verification pending. The build instance uses `PRIVATE_WITH_EGRESS` and explicitly disables public IP assignment. An assertion test checks both properties. `npm test` (43 tests), `npx tsc --noEmit`, and `npx cdk synth` with cdk-nag all pass. No deployment was run while implementing this step.
+- **Status:** private placement verified in the 2026-12-25 live test: the instance had no public IP. The build instance uses `PRIVATE_WITH_EGRESS` and explicitly disables public IP assignment. An assertion test checks both properties. `npm test` (43 tests), `npx tsc --noEmit`, and `npx cdk synth` with cdk-nag all pass. The live test also found that the instance remains running after the image build; cleanup is tracked in TASKLOG G17.
 - **Change:** set `vpcSubnets: PRIVATE_WITH_EGRESS` in `build-machine-stack.ts`, with no public IP. It still reaches the release site through NAT, and SSM through NAT or endpoints.
 - **Verify:** the instance has no public IP. The image build and push still succeeds.
 - **Verify:** `aws ec2 describe-instances` during the build shows `PublicIpAddress` absent.
 
 **0.6 Replace Client VPN with pluggable private connectivity** [Q7, G3].
 
+**Status:** AWS-side live test passed; 51 CDK tests pass. `ConnectivityStack` supports `s2s-vpn`, `tgw`, and `none`; the Client VPN stack and certificate/profile Lambdas are deleted. S2S includes IKEv2-only hardened tunnels, Secrets Manager PSKs on the `platform` key, an audit-key-encrypted 400-day tunnel log group, per-tunnel alarms, on-premises routes, an additional Express ingress security group, private-subnet NACLs, and an optional inbound Route 53 Resolver endpoint. In the 2026-12-25 `us-east-1` sandbox test all eight stacks reached `CREATE_COMPLETE`; private `/healthz` and `/readyz` returned 200; the managed ALB security group had the on-premises rule (and Express's own `0.0.0.0/0`/`::/0` rules on the internal-only ALB); NACLs were attached; tunnel logs were delivered; both alarms had the correct tunnel dimensions; and public Internet access timed out. Two deployment defects were fixed in `d0d6a96` (custom-resource response limit) and `f7e3eab` (retry-safe log retention). A 2026-12-25 strongSwan customer-gateway test then brought both tunnels UP with one BGP route each, passed on-premises `/healthz` and `/readyz`, verified failover to the surviving tunnel and the `TunnelState` alarm, restored both tunnels, and tore the deployment down. Only IdP-dependent device-flow sign-in remains.
+
 Developer identity comes from Entra at the application layer (gateway OIDC). With site-level connectivity the network layer no longer identifies individuals, which is acceptable because every audit record is already per-user.
 
 - **0.6a Remove Client VPN.**
+  - **Status:** done. `VpnStack`, its generated `.ovpn` secret/CA machinery, both VPN custom-resource Lambdas, their tests, and the old deploy-guide section are removed. Cleanup docs include the one-time `ClaudeGatewayVpnStack` deletion for existing deployments.
   - **Change:** delete `VpnStack`, the `vpn-cert-generator` and `vpn-profile-assembler` Lambdas, the `.ovpn` secret and the generated CA, and their docs (`docs/02` §2.3).
   - **Verify:** `cdk synth` contains no `AWS::EC2::ClientVpnEndpoint` and no ACM imports. Existing deployments: the stack deletes cleanly, and ACM certificates are removed.
 - **0.6b Add a `ConnectivityStack` with a `connectivity` context switch.**
+  - **Status:** done. `s2s-vpn` is the default. `onPremCidrs` is validated and required for both private modes. Dynamic BGP is the default; `staticRoutes=true` creates static VPN and VPC routes. `tgw` creates one attachment subnet per AZ and VPC routes. `none` creates no resources.
 
   | Value | Creates | Used by |
   |---|---|---|
@@ -114,15 +118,17 @@ Developer identity comes from Entra at the application layer (gateway OIDC). Wit
   - **Change:** `onPremCidrs` is required for `s2s-vpn` and `tgw`. It feeds the security-group and NACL rules in 0.6c.
   - **Verify:** an assertion test per mode checks the expected resources exist and the other modes' resources don't.
 - **0.6c Hardening for S2S VPN.**
+  - **Status:** done; live-verified on 2026-12-25. Blocking one customer-gateway tunnel moved traffic to the survivor, drove that tunnel's alarm to `ALARM`, and restoring it returned the alarm to `OK` and both tunnels to `UP`.
   - **Change:** IKEv2 only, AES-256-GCM / SHA-384 or stronger, DH groups ≥ 20, pre-shared keys generated into Secrets Manager (KMS `platform`), not printed in outputs.
   - **Change:** turn on Site-to-Site VPN tunnel logging to a KMS-encrypted log group with 400-day retention.
   - **Change:** CloudWatch alarms on `TunnelState` for each tunnel.
   - **Verify:** `aws ec2 describe-vpn-connections` shows the tunnel options. Tunnel logs appear when a tunnel renegotiates. Taking one tunnel down fires the alarm, and traffic continues over the other tunnel.
 - **0.6d Ingress reachability gate (verify before building on it).**
-  - **Open question 1:** Express Mode manages the ALB security groups. Check that they accept traffic from `onPremCidrs`, not only from the VPC CIDR. Client VPN NATs to VPC addresses, so the current setup never tested this. If they don't, find the supported way to add ingress rules (an extra security group in `networkConfiguration`, or a rule on the managed SG).
-  - **Open question 2:** check that the Express Mode hostname (`*.ecs.<region>.on.aws`) resolves from on-premises DNS to the ALB's private IPs. If it doesn't, add a Route 53 Resolver inbound endpoint and document the conditional forwarder customers must configure.
+  - **Implementation:** the stack supplies an additional on-premises HTTPS security group to both Express services, adds explicit on-premises HTTPS rules to the gateway's Express-managed ALB security group, and adds private-subnet NACLs. `resolverInbound=true` adds the inbound Route 53 Resolver endpoint and DNS rules.
+  - **Resolved:** the 2026-12-25 strongSwan test reached both `/healthz` and `/readyz` through the shared internal ALB with 200 responses. The Express hostname resolved to private ALB addresses without `resolverInbound`; customers whose resolvers cannot use that public zone still need the conditional forwarder.
   - **Verify:** from a host behind the dev/test customer gateway, `curl https://<gateway>/readyz` returns 200 and the CLI device-flow login completes.
 - **0.6e Dev/test customer gateway.**
+  - **Implementation:** done. docs/02 covers a strongSwan/libreswan host, the AWS device-sample configuration command, PSK retrieval, both tunnel checks, log/alarm checks, and the on-premises `/readyz` gate. The 2026-12-25 strongSwan 5.9.13/FRR test passed both tunnel establishment and failover; the temporary customer gateway and AWS deployment were removed afterward.
   - **Change:** document the dev/test far end (a router or a small strongSwan/libreswan host with a static public IP) and the sample configuration downloaded with `aws ec2 get-vpn-connection-device-sample-configuration`.
   - **Verify:** both tunnels show `UP`, and 0.6d passes from that site.
 

@@ -103,7 +103,7 @@ warn spend meter has no exact rates for claude-sonnet-5 (arn:aws:bedrock:...:app
 
 This is expected and harmless — it means the gateway parsed your custom ARN, not that something is broken. It does **not** mean spend isn't tracked; see the note below.
 
-**2. Live inference request log.** After signing in via the VPN (see [03-verify.md](03-verify.md) or [trying-out-a-deployed-gateway.md](trying-out-a-deployed-gateway.md)) and sending a request for the model, the same log group shows:
+**2. Live inference request log.** After signing in over the private network path (see [03-verify.md](03-verify.md) or [trying-out-a-deployed-gateway.md](trying-out-a-deployed-gateway.md)) and sending a request for the model, the same log group shows:
 
 ```json
 {"evt":"inference","model":"claude-sonnet-5","upstream":"bedrock","status":200,...}

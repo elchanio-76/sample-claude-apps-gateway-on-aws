@@ -3,7 +3,7 @@
 ## Stack
 
 - **Infrastructure**: AWS CDK v2 in TypeScript (`aws-cdk-lib` 2.279.0, CDK CLI 2.1151.0), strict TypeScript, CommonJS, target ES2022. App-owned Lambda handlers run on Node.js 26; custom-resource handlers are bundled with `NodejsFunction`/esbuild. CDK provider-framework functions use the CDK-selected runtime (Node.js 24 in the current synth).
-- **AWS services**: ECS Express Mode (`CfnExpressGatewayService` L1), Fargate, Aurora Serverless v2 PostgreSQL 16.16, Secrets Manager, KMS, ECR, EC2, Client VPN, ACM, CloudWatch Logs, Bedrock, and Lambda-backed custom resources.
+- **AWS services**: ECS Express Mode (`CfnExpressGatewayService` L1), Fargate, Aurora Serverless v2 PostgreSQL 16.16, Secrets Manager, KMS, ECR, EC2, Site-to-Site VPN, Transit Gateway, Route 53 Resolver (optional inbound), ACM, CloudWatch Logs/alarms, Bedrock, and Lambda-backed custom resources.
 - **Encryption keys**: `KeysStack` creates the `platform`, `audit` and `prompt-data` customer-managed KMS keys with automatic rotation and RETAIN. The audit key grants CloudWatch Logs use only for the intended log-group ARNs; the prompt-data key has no gateway or console decrypt grant. Later plan steps attach the keys to their services.
 - **Build machine**: Amazon Linux 2023 x86_64 EC2 in a private egress subnet, with no public IP and no inbound security-group rules. NAT supplies outbound access to the release site and AWS APIs.
 - **Gateway image**: Debian 12 slim with the pinned `claude` binary (`CLAUDE_CODE_VERSION` in `gateway/Dockerfile`, currently 2.1.353). The build verifies Anthropic's GPG signing-key fingerprint and the binary SHA256 against the signed release manifest. Keep this verification intact and bump versions deliberately.
@@ -23,15 +23,23 @@ npx tsc --noEmit       # required pre-PR type check
 npx cdk synth \
   -c oidcIssuer=https://example.okta.com \
   -c oidcClientId=placeholder \
-  -c oidcClientSecret=placeholder
+  -c oidcClientSecret=placeholder \
+  -c connectivity=s2s-vpn \
+  -c customerGatewayIp=203.0.113.10 \
+  -c customerGatewayAsn=65000 \
+  -c onPremCidrs=10.20.0.0/16,10.30.0.0/16
 npx cdk deploy --all \
   -c oidcIssuer=https://your-org.okta.com \
   -c oidcClientId=0oaXXXXXXXXXXXXXXXXX \
   -c oidcClientSecret="<real Okta client secret>" \
-  -c adminOktaGroupName=claude-gateway-admins
+  -c adminOktaGroupName=claude-gateway-admins \
+  -c connectivity=s2s-vpn \
+  -c customerGatewayIp=<customer gateway public IPv4> \
+  -c customerGatewayAsn=65000 \
+  -c onPremCidrs=10.20.0.0/16,10.30.0.0/16
 ```
 
-`npm test` runs the Jest assertion suite in `cdk/test/` (one file per stack, no snapshots). `oidcIssuer`, `oidcClientId`, and `oidcClientSecret` are required at synth/deploy time. Context values are written to `cdk.context.json`; do not commit real secrets there.
+`npm test` runs the Jest assertion suite in `cdk/test/` (one file per stack, no snapshots). `oidcIssuer`, `oidcClientId`, and `oidcClientSecret` are required at synth/deploy time. `connectivity` defaults to `s2s-vpn`, which additionally requires `customerGatewayIp`, `customerGatewayAsn` (unless `staticRoutes=true`) and `onPremCidrs`; use `connectivity=tgw` with `transitGatewayId` or `connectivity=none` for customer-managed networking. Context values are written to `cdk.context.json`; do not commit real secrets there.
 
 Admin console local run (from `admin-console/`, with the gateway already reachable):
 

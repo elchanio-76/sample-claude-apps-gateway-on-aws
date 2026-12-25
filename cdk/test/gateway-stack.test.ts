@@ -22,6 +22,7 @@ describe('GatewayStack', () => {
     secrets: fixture.secrets,
     gatewayImageUri:
       '123456789012.dkr.ecr.us-east-2.amazonaws.com/gateway:test',
+    onPremCidrs: ['10.20.0.0/16'],
   });
   const template = Template.fromStack(stack);
 
@@ -46,6 +47,16 @@ describe('GatewayStack', () => {
         AutoScalingMetric: 'AVERAGE_CPU',
         AutoScalingTargetValue: 60,
       },
+    });
+  });
+
+  test('adds on-premises HTTPS ingress to the Express-managed ALB security group', () => {
+    template.hasResourceProperties('AWS::EC2::SecurityGroupIngress', {
+      IpProtocol: 'tcp',
+      FromPort: 443,
+      ToPort: 443,
+      CidrIp: '10.20.0.0/16',
+      GroupId: Match.anyValue(),
     });
   });
 

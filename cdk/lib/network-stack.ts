@@ -69,7 +69,7 @@ export class NetworkStack extends cdk.Stack {
     // Select by subnet-group name, not `vpc.privateSubnets`: the latter
     // returns every PRIVATE_WITH_EGRESS subnet, which now includes the
     // admin console pair. Keeping these two lists separate is what lets the
-    // gateway, database, and VPN stay on their own subnets.
+    // gateway, database, and private-connectivity routing stay on their own subnets.
     this.privateSubnets = this.vpc.selectSubnets({
       subnetGroupName: 'private',
     }).subnets;
