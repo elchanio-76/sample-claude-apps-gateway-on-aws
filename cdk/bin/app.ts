@@ -100,10 +100,11 @@ const secrets = new SecretsStack(app, 'ClaudeGatewaySecretsStack', {
 // Builds and pushes both container images on a real, temporary Linux
 // x86_64 EC2 instance rather than locally via DockerImageAsset -- see
 // build-machine-stack.ts for why this is required, not optional, given
-// the gateway's own Dockerfile. This instance is torn down automatically
-// once the images are pushed -- it is a SEPARATE, one-time-use resource
-// from the Client VPN endpoint below, which exists for ongoing developer
-// connectivity to the private gateway, not for building images.
+// the gateway's own Dockerfile. It runs in a private subnet with no public
+// IP and uses the NAT gateway for outbound access. This instance is a
+// SEPARATE, one-time-use resource from the Client VPN endpoint below, which
+// exists for ongoing developer connectivity to the private gateway, not for
+// building images.
 const buildMachine = new BuildMachineStack(app, 'ClaudeGatewayBuildMachineStack', {
   env,
   vpc: network.vpc,

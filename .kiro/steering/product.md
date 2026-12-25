@@ -7,7 +7,7 @@ This repository is a deployable reference architecture for Anthropic's Claude ap
 - **Gateway**: private ECS Express Mode Fargate service fronting Bedrock. Uses OIDC device-flow sign-in (Okta by default), Aurora PostgreSQL for gateway state, and per-user spend limits and model allow-lists.
 - **Admin console**: private, server-rendered FastAPI app on its own subnet pair for spend dashboards, spend-limit CRUD, audit history, and model access. Admins reach it over the private network path, sign in through the gateway's device authorization flow, and the console acts with the admin's own gateway token. It must never use a shared gateway admin key.
 - **Client VPN**: mutual-TLS AWS Client VPN with certificates generated during deployment and an importable `.ovpn` profile stored in Secrets Manager. It is the supported path to the private gateway.
-- **Build machine**: temporary Linux x86_64 EC2 instance that builds and pushes both container images, then is removed. The gateway image cannot be built locally on Apple Silicon because its Dockerfile downloads an x86_64-only binary.
+- **Build machine**: temporary Linux x86_64 EC2 instance in a private subnet with no public IP that builds and pushes both container images, then is removed. It reaches the Claude release site and AWS APIs through NAT. The gateway image cannot be built locally on Apple Silicon because its Dockerfile downloads an x86_64-only binary.
 
 ## Product rules
 

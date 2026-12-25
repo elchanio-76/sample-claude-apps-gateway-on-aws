@@ -102,9 +102,15 @@ export class BuildMachineStack extends cdk.Stack {
       { os: ec2.OperatingSystemType.LINUX }
     );
 
+    // Private placement keeps the temporary build instance off the public
+    // internet. It still reaches the Claude release site, S3, ECR and SSM
+    // through the NAT gateway; 0.7 later moves the AWS API traffic to VPC
+    // endpoints. Public IP assignment is disabled explicitly rather than
+    // relying on the subnet's auto-assign setting.
     const buildInstance = new ec2.Instance(this, 'BuildMachine', {
       vpc: props.vpc,
-      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
+      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      associatePublicIpAddress: false,
       instanceType: ec2.InstanceType.of(ec2.InstanceClass.T3, ec2.InstanceSize.SMALL),
       machineImage,
       role: buildRole,
@@ -280,7 +286,7 @@ export class BuildMachineStack extends cdk.Stack {
     // endpoint a real deployment might separately add for developer
     // connectivity to the private gateway. See docs/02-deploy.md.
     new cdk.CfnOutput(this, 'BuildMachineNote', {
-      value: `This deployment provisioned a temporary EC2 build machine (${buildInstance.instanceId}) to build and push the gateway and admin console container images on a real Linux x86_64 host -- required because the gateway's own Dockerfile downloads an x86_64-only binary. This instance is torn down automatically as part of the normal CloudFormation stack lifecycle and is unrelated to developer VPN connectivity (see docs/02-deploy.md).`,
+      value: `This deployment provisioned a temporary EC2 build machine (${buildInstance.instanceId}) in a private subnet with no public IP to build and push the gateway and admin console container images on a real Linux x86_64 host -- required because the gateway's own Dockerfile downloads an x86_64-only binary. This instance is torn down automatically as part of the normal CloudFormation stack lifecycle and is unrelated to developer VPN connectivity (see docs/02-deploy.md).`,
     });
     new cdk.CfnOutput(this, 'GatewayImageUri', { value: this.gatewayImageUri });
     new cdk.CfnOutput(this, 'AdminConsoleImageUri', { value: this.adminConsoleImageUri });
