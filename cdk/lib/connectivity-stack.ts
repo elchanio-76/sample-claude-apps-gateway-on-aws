@@ -361,7 +361,10 @@ export class ConnectivityStack extends cdk.Stack {
       logGroupName: S2S_VPN_TUNNEL_LOG_GROUP_NAME,
       encryptionKey: props.auditKey,
       retention: logs.RetentionDays.THIRTEEN_MONTHS, // 400 days
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      // Retain the audit log on normal stack deletion or replacement, but
+      // delete it if the initial stack creation rolls back so a retry does
+      // not collide with this stable name.
+      removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
     });
 
     // Site-to-Site VPN log delivery uses CloudWatch Logs' delivery service

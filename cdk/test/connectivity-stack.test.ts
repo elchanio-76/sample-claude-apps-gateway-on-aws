@@ -129,6 +129,14 @@ describe('ConnectivityStack', () => {
       RetentionInDays: 400,
       KmsKeyId: Match.anyValue(),
     });
+    template.hasResource('AWS::Logs::LogGroup', {
+      DeletionPolicy: 'RetainExceptOnCreate',
+      UpdateReplacePolicy: 'Retain',
+      Properties: {
+        LogGroupName: S2S_VPN_TUNNEL_LOG_GROUP_NAME,
+        RetentionInDays: 400,
+      },
+    });
     template.hasResourceProperties('AWS::Logs::ResourcePolicy', {
       PolicyName: 'claude-gateway-s2s-vpn-log-delivery',
     });
