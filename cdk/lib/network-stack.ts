@@ -17,10 +17,9 @@ import { Construct } from 'constructs';
  *   - 2 dedicated private subnets for the admin console, separate from the
  *     gateway's so network rules can treat the two services differently.
  *     They are also PRIVATE_WITH_EGRESS: the console calls the gateway's
- *     internal ALB and AWS APIs, and until the interface endpoints in PLAN
- *     0.7 exist it reaches the AWS APIs through NAT. Their routing has no
- *     internet-gateway route, so Express Mode provisions an internal ALB
- *     for the console too (PLAN 0.4).
+ *     internal ALB and AWS APIs through the VPC endpoints below. Their
+ *     routing has no internet-gateway route, so Express Mode provisions
+ *     an internal ALB for the console too (PLAN 0.4).
  *   - 2 public subnets that exist only for the NAT Gateway. No application
  *     resource is placed in them.
  *   - A managed NAT Gateway (one, in the first public subnet) for the
@@ -29,9 +28,14 @@ import { Construct } from 'constructs';
  *     version uses a standard NAT Gateway instead, trading a few dollars a
  *     month for one less moving part to operate. See docs/02-deploy.md for
  *     the cost note.
- *   - VPC interface endpoints for bedrock-runtime and secretsmanager, so
- *     the gateway's calls to Bedrock and Secrets Manager stay on the AWS
- *     network without needing the NAT Gateway for those two services.
+ *   - VPC endpoints for the AWS APIs the services use, so that traffic stays
+ *     on the AWS network instead of paying NAT data-processing charges:
+ *     interface endpoints for STS, CloudWatch Logs, ECR API/Docker, KMS,
+ *     SSM, CloudWatch monitoring, ECS, Bedrock (runtime and control plane)
+ *     and Secrets Manager, plus an S3 gateway endpoint for ECR layer
+ *     downloads and build assets. Private DNS is enabled, so existing
+ *     service hostnames resolve to the endpoint ENIs without application
+ *     changes (PLAN 0.7).
  */
 export class NetworkStack extends cdk.Stack {
   public readonly vpc: ec2.Vpc;
@@ -102,12 +106,19 @@ export class NetworkStack extends cdk.Stack {
       'Allow the gateway task to reach Postgres',
     );
 
-    // --- VPC interface endpoints ---
-    // Both live in the private subnets, reachable only from inside the VPC.
+    // --- VPC endpoints (PLAN 0.7) ---
+    // Interface endpoints live in every private subnet (gateway and admin
+    // console pairs), so each service has a local endpoint ENI in its own
+    // AZ and no AWS API call needs the NAT gateway. Private DNS is enabled
+    // on all of them: existing SDK/CLI hostnames such as
+    // `sts.<region>.amazonaws.com` and `<account>.dkr.ecr.<region>.amazonaws.com`
+    // resolve to the endpoint ENIs without application changes. The
+    // endpoint security group is shared; its only ingress is HTTPS from
+    // the VPC CIDR.
 
     const vpcEndpointSecurityGroup = new ec2.SecurityGroup(this, 'VpcEndpointSecurityGroup', {
       vpc: this.vpc,
-      description: 'SG for VPC interface endpoints (bedrock-runtime, secretsmanager)',
+      description: 'SG for VPC interface endpoints (HTTPS from within the VPC only)',
       allowAllOutbound: true,
     });
     vpcEndpointSecurityGroup.addIngressRule(
@@ -116,18 +127,44 @@ export class NetworkStack extends cdk.Stack {
       'Allow HTTPS from within the VPC',
     );
 
-    this.vpc.addInterfaceEndpoint('BedrockRuntimeEndpoint', {
-      service: new ec2.InterfaceVpcEndpointService(`com.amazonaws.${cdk.Stack.of(this).region}.bedrock-runtime`),
-      subnets: { subnets: this.privateSubnets },
-      securityGroups: [vpcEndpointSecurityGroup],
-      privateDnsEnabled: true,
-    });
+    const endpointSubnets = {
+      subnets: [...this.privateSubnets, ...this.adminConsoleSubnets],
+    };
 
-    this.vpc.addInterfaceEndpoint('SecretsManagerEndpoint', {
-      service: ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER,
-      subnets: { subnets: this.privateSubnets },
-      securityGroups: [vpcEndpointSecurityGroup],
-      privateDnsEnabled: true,
+    const interfaceEndpoints: Array<[string, ec2.IInterfaceVpcEndpointService]> = [
+      ['BedrockRuntimeEndpoint', ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME],
+      ['SecretsManagerEndpoint', ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER],
+      ['StsEndpoint', ec2.InterfaceVpcEndpointAwsService.STS],
+      ['CloudWatchLogsEndpoint', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS],
+      ['EcrApiEndpoint', ec2.InterfaceVpcEndpointAwsService.ECR],
+      ['EcrDockerEndpoint', ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER],
+      ['KmsEndpoint', ec2.InterfaceVpcEndpointAwsService.KMS],
+      ['SsmEndpoint', ec2.InterfaceVpcEndpointAwsService.SSM],
+      ['CloudWatchMonitoringEndpoint', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_MONITORING],
+      ['EcsEndpoint', ec2.InterfaceVpcEndpointAwsService.ECS],
+      ['BedrockEndpoint', ec2.InterfaceVpcEndpointAwsService.BEDROCK],
+    ];
+
+    for (const [id, service] of interfaceEndpoints) {
+      this.vpc.addInterfaceEndpoint(id, {
+        service,
+        subnets: endpointSubnets,
+        securityGroups: [vpcEndpointSecurityGroup],
+        privateDnsEnabled: true,
+      });
+    }
+
+    // S3 uses a gateway endpoint (no hourly charge), not an interface
+    // endpoint. It carries ECR image-layer downloads and the build
+    // machine's source-asset copies, so it is routed from both private
+    // subnet pairs. The NAT gateway still handles the Claude release
+    // site, the IdP, and any AWS API without an endpoint here.
+    this.vpc.addGatewayEndpoint('S3Endpoint', {
+      service: ec2.GatewayVpcEndpointAwsService.S3,
+      subnets: [
+        { subnets: this.privateSubnets },
+        { subnets: this.adminConsoleSubnets },
+      ],
     });
   }
 }

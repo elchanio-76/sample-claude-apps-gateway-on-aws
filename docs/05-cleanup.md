@@ -17,7 +17,7 @@ npx cdk destroy --all \
 
 The context values must match what you deployed with (CDK uses them to re-synthesize the same stacks before destroying them). For `staticRoutes`, `tgw`, or `none`, pass the corresponding mode-specific values from [02-deploy.md](02-deploy.md) instead. Confirm each stack's deletion when prompted.
 
-This deletes, in reverse dependency order: both ECS Express Mode services (and the load balancers, target groups, and security groups Express Mode created for them), the Aurora Serverless v2 cluster, the connectivity resources (Site-to-Site VPN/TGW attachment and the connectivity NACLs), the generated Secrets Manager secrets, and the VPC (NAT Gateway, subnets, interface endpoints).
+This deletes, in reverse dependency order: both ECS Express Mode services (and the load balancers, target groups, and security groups Express Mode created for them), the Aurora Serverless v2 cluster, the connectivity resources (Site-to-Site VPN/TGW attachment and the connectivity NACLs), the generated Secrets Manager secrets, and the VPC (NAT Gateway, subnets, interface/gateway endpoints).
 
 ## What `cdk destroy` does not clean up
 

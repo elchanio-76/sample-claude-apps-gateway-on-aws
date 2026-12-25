@@ -37,12 +37,52 @@ describe('NetworkStack', () => {
     });
   });
 
-  test('creates interface endpoints for Bedrock runtime and Secrets Manager', () => {
-    template.resourceCountIs('AWS::EC2::VPCEndpoint', 2);
+  test('creates an interface endpoint in both private subnet pairs for every AWS API the services use', () => {
+    const services = [
+      'bedrock-runtime',
+      'secretsmanager',
+      'sts',
+      'logs',
+      'ecr.api',
+      'ecr.dkr',
+      'kms',
+      'ssm',
+      'monitoring',
+      'ecs',
+      'bedrock',
+    ];
+    template.resourceCountIs('AWS::EC2::VPCEndpoint', services.length + 1);
+
+    for (const service of services) {
+      template.hasResourceProperties('AWS::EC2::VPCEndpoint', {
+        VpcEndpointType: 'Interface',
+        ServiceName: `com.amazonaws.${TEST_ENV.region}.${service}`,
+        PrivateDnsEnabled: true,
+        SubnetIds: Match.arrayEquals([
+          Match.anyValue(),
+          Match.anyValue(),
+          Match.anyValue(),
+          Match.anyValue(),
+        ]),
+      });
+    }
+  });
+
+  test('creates an S3 gateway endpoint routed from both private subnet pairs', () => {
     template.hasResourceProperties('AWS::EC2::VPCEndpoint', {
-      VpcEndpointType: 'Interface',
-      PrivateDnsEnabled: true,
-      SubnetIds: Match.arrayEquals([Match.anyValue(), Match.anyValue()]),
+      VpcEndpointType: 'Gateway',
+      ServiceName: {
+        'Fn::Join': [
+          '',
+          ['com.amazonaws.', { Ref: 'AWS::Region' }, '.s3'],
+        ],
+      },
+      RouteTableIds: Match.arrayEquals([
+        Match.anyValue(),
+        Match.anyValue(),
+        Match.anyValue(),
+        Match.anyValue(),
+      ]),
     });
   });
 });

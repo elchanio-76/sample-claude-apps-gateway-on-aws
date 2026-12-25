@@ -51,4 +51,30 @@ The CLI picks up the gateway URL from a **managed settings** file, not your pers
 
 If your machine also has a user-level copy of this file (e.g. `~/Library/Application Support/ClaudeCode/managed-settings.json` on macOS), the **system-level file takes precedence** — editing only the user-level copy will silently have no effect. With the private route still active, open a new terminal, run `claude`, and `/login` (or the CLI's normal startup flow) should resolve to your gateway's URL. Confirm this on the "Trust gateway" prompt — it should show your actual gateway hostname, not a stale or unrelated one. Approve the device-authorization prompt the same way as 3.2, then run a simple prompt and confirm it completes. Then check the audit log again — you should see the inference call recorded with the model used and the actor's identity.
 
-If all five of the above pass, the deployment is fully verified: authentication, spend-limit management, model-access management, and real inference through Bedrock.
+If 3.1–3.5 pass, the deployment is fully verified: authentication, spend-limit management, model-access management, and real inference through Bedrock.
+
+## 3.6 AWS service endpoints
+
+This infrastructure check does not require an IdP. The network stack routes AWS API traffic through private-DNS interface endpoints and an S3 gateway endpoint instead of NAT. List them:
+
+```bash
+VPC_ID=$(aws ec2 describe-vpcs \
+  --filters "Name=tag:aws:cloudformation:stack-name,Values=ClaudeGatewayNetworkStack" \
+  --query 'Vpcs[0].VpcId' --output text --region <your-region>)
+
+aws ec2 describe-vpc-endpoints \
+  --filters "Name=vpc-id,Values=$VPC_ID" \
+  --query 'VpcEndpoints[].{Service:ServiceName,Type:VpcEndpointType,State:State}' \
+  --output table --region <your-region>
+```
+
+Expect the S3 gateway endpoint and interface endpoints for `bedrock`, `bedrock-runtime`, `logs`, `monitoring`, `ecr.api`, `ecr.dkr`, `ecs`, `kms`, `secretsmanager`, `ssm`, and `sts`, all in the `available` state.
+
+From a host in a gateway private subnet — the temporary build instance works while a build is running, or launch a short-lived test instance there — confirm that private DNS resolves the service hostnames to private addresses:
+
+```bash
+getent hosts sts.<your-region>.amazonaws.com
+getent hosts <your-account-id>.dkr.ecr.<your-region>.amazonaws.com
+```
+
+Both must return private VPC addresses, not public IPs. The NAT gateway's `AWS/NATGateway` `BytesOutToDestination` metric should be near zero at idle; the remaining runtime traffic is the IdP, with build-time release downloads and package installs accounting for short bursts.

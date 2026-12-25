@@ -62,7 +62,7 @@ const lambdaBaseline: cdk.Acknowledgment[] = [
   {
     id: 'NIST.800.53.R5::NIST.800.53.R5-LambdaInsideVPC',
     reason:
-      'Deploy-time custom-resource functions call AWS APIs only; VPC placement needs the endpoint work in PLAN 0.7. TASKLOG G13.',
+      'Deploy-time custom-resource functions call AWS APIs only; they are not part of the request path. TASKLOG G13 tracks Lambda VPC/hardening work.',
   },
 ];
 
@@ -246,7 +246,7 @@ export function applyComplianceSuppressions(stacks: ComplianceStacks): void {
     {
       id: 'AwsSolutions::AwsSolutions-VPC3',
       reason:
-        "PLAN 0.6c intentionally replaces the private subnets' allow-all NACL with explicit on-premises HTTPS, VPC service, return-traffic and ICMP entries. Egress stays open; 0.7 endpoints and 0.8 egress filtering narrow it later.",
+        "PLAN 0.6c intentionally replaces the private subnets' allow-all NACL with explicit on-premises HTTPS, VPC service, return-traffic and ICMP entries. Egress stays open; PLAN 0.7 added the AWS service endpoints and 0.8 egress filtering narrows it later.",
     },
     {
       id: 'CloudFormation-Validate::F0001',

@@ -97,7 +97,7 @@ Still unread: config reference chars 0-40k, deploy page `#logs` (audit event sch
 | G6 | open | All log groups 2-week retention, RemovalPolicy.DESTROY, no CMK. | `gateway-stack.ts:109`, `admin-console-stack.ts:134` |
 | G7 | open | Gateway minimum 1 task (single AZ at rest), health check `/healthz` (doesn't check store). | `gateway-stack.ts` scalingTarget |
 | G8 | open | IAM only allows `us.anthropic.*` profiles: data-residency decision needed. | `gateway-stack.ts` taskRole |
-| G9 | open | No VPC endpoints for sts/logs/ecr/kms/ssm/ecs/bedrock control plane; only bedrock-runtime and secretsmanager. | `network-stack.ts` |
+| G9 | in-progress | PLAN 0.7 implemented: private-DNS interface endpoints in both private subnet pairs for sts, logs, ecr.api, ecr.dkr, kms, ssm, monitoring, ecs, bedrock, bedrock-runtime and secretsmanager, plus an S3 gateway endpoint on all private route tables. Assertion tests, type check and synth/cdk-nag pass; live NAT/DNS verification pending. | `network-stack.ts`, `cdk/test/network-stack.test.ts`, `docs/03-verify.md` |
 | G10 | open | OIDC client secret passed via CDK context (plaintext in cdk.context.json and template). | `bin/app.ts` |
 | G11 | open | `gateway.yaml` list/boolean settings can't come from `${VAR}`; IdP profile switching needs the entrypoint `sed` pattern. | `gateway/entrypoint.sh` |
 | G12 | done | Added `cdk/test/` with one snapshot-free Jest assertion test per stack (34 tests), plus cdk-nag `AwsSolutions` and `NIST.800.53.R5` packs on synth. Current findings are acknowledged with reasons in `cdk/lib/compliance.ts`. | `cdk/test/`, `cdk/lib/compliance.ts` |

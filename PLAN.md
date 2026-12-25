@@ -1,6 +1,6 @@
 # Implementation plan: regulated-FS deployment of the Claude apps gateway
 
-Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 done (customer-gateway tunnels, failover, on-premises reachability, and alarms live-verified; device-flow sign-in deferred).**
+Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 done (customer-gateway tunnels, failover, on-premises reachability, and alarms live-verified; device-flow sign-in deferred); 0.7 implemented (endpoint assertions and synth pass; live NAT/DNS verification pending).**
 
 ## Target and constraints
 
@@ -133,6 +133,7 @@ Developer identity comes from Entra at the application layer (gateway OIDC). Wit
   - **Verify:** both tunnels show `UP`, and 0.6d passes from that site.
 
 **0.7 Add VPC interface endpoints** for `sts`, `logs`, `ecr.api`, `ecr.dkr`, `kms`, `ssm`, `monitoring`, `ecs`, `bedrock` (control plane, used by the console's ListFoundationModels), plus an S3 gateway endpoint.
+- **Status:** implemented; live NAT/DNS verification pending. `NetworkStack` creates private-DNS interface endpoints in both private subnet pairs for bedrock-runtime, secretsmanager, sts, logs, ecr.api, ecr.dkr, kms, ssm, monitoring, ecs and bedrock, plus an S3 gateway endpoint on all four private route tables. Jest, `npx tsc --noEmit`, and synth/cdk-nag pass.
 - **Verify:** NAT gateway bytes drop to roughly IdP traffic only. The gateway's STS calls (C1) resolve to endpoint private IPs: `nslookup sts.<region>.amazonaws.com` from a task resolves to a private IP.
 
 **0.8 Egress filtering (optional)** [Q9].
