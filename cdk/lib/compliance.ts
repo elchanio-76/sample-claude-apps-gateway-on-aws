@@ -75,7 +75,7 @@ const iamBaseline: cdk.Acknowledgment[] = [
   {
     id: 'AwsSolutions-IAM5',
     reason:
-      'Wildcards are limited to CDK-generated resource ARNs and documented read actions. PLAN 0.14/C1 narrow the Bedrock grants; the rest is reviewed in TASKLOG G13.',
+      'Wildcards are limited to CDK-generated resource ARNs, documented read actions, and the image builder\'s EC2 launch/terminate actions (TASKLOG G17). PLAN 0.14/C1 narrow the Bedrock grants; the rest is reviewed in TASKLOG G13.',
   },
   {
     id: 'NIST.800.53.R5::NIST.800.53.R5-IAMNoInlinePolicy',
@@ -195,26 +195,10 @@ export function applyComplianceSuppressions(stacks: ComplianceStacks): void {
   acknowledge(stacks.buildMachine, [
     ...iamBaseline,
     ...lambdaBaseline,
-    {
-      id: 'AwsSolutions::AwsSolutions-EC26',
-      reason:
-        'Temporary build machine EBS encryption is not configured. PLAN 0.3 covers stateful service CMKs; builder hardening is TASKLOG G13.',
-    },
-    {
-      id: 'AwsSolutions::AwsSolutions-EC28',
-      reason:
-        'The build machine is temporary and deleted after the image build.',
-    },
-    {
-      id: 'AwsSolutions::AwsSolutions-EC29',
-      reason:
-        'The build machine must be terminable by normal stack teardown; termination protection would break the design.',
-    },
-    {
-      id: 'NIST.800.53.R5::NIST.800.53.R5-EC2InstancesInVPC',
-      reason:
-        'False positive in cdk-nag 3.1.0: the rule reads only CfnInstance.subnetId, while CDK places the subnet under networkInterfaces when public IP assignment is explicitly disabled. The build instance uses PRIVATE_WITH_EGRESS and the build-machine test asserts a private subnet with no public IP (PLAN 0.5).',
-    },
+    // The temporary instance is launched by the builder Lambda at deploy
+    // time, not declared as an AWS::EC2::Instance, so cdk-nag has no
+    // instance resource to evaluate (G17). Builder EBS hardening remains
+    // tracked in TASKLOG G13.
   ]);
 
   acknowledge(stacks.gateway, [

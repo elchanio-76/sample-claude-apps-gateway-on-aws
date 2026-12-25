@@ -89,7 +89,7 @@ npx cdk deploy ClaudeGatewayBuildMachineStack ClaudeGatewayStack \
 
 (Or `cdk deploy --all` with the same context values, if you'd rather redeploy everything.)
 
-CDK will show an IAM Statement Changes prompt for the new `BedrockInvokeCustomInferenceProfiles` statement the first time you deploy this — review and accept it. This provisions a fresh build-machine EC2 instance that rebuilds and pushes the gateway image with your updated `gateway.yaml` baked in, then rolls the ECS Express Mode service to the new image. See [02-deploy.md](02-deploy.md) for what to expect timing-wise.
+CDK will show an IAM Statement Changes prompt for the new `BedrockInvokeCustomInferenceProfiles` statement the first time you deploy this — review and accept it. This launches a fresh temporary build-machine EC2 instance that rebuilds and pushes the gateway image with your updated `gateway.yaml` baked in, terminates that instance when the build finishes, and rolls the ECS Express Mode service to the new image. See [02-deploy.md](02-deploy.md) for what to expect timing-wise.
 
 ## Verifying it worked
 
