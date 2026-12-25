@@ -98,7 +98,7 @@ aws ec2 get-vpn-connection-device-sample-configuration \
   --region <your-region> > customer-gateway.cfg
 ```
 
-The sample is a starting point. For a Linux host, prefer a route-based VTI/XFRM configuration over a policy-based `leftsubnet`/`rightsubnet` tunnel, and make sure the kernel installs routes for the on-premises CIDRs. Configure each tunnel with its own outside address and PSK. The PSK values are generated into Secrets Manager, encrypted with the `platform` KMS key; they are deliberately **not** CloudFormation outputs:
+For the default dynamic/BGP VPN, use the **Generic / Vendor Agnostic** device type for the sample: the StrongSwan-specific sample type only supports `staticRoutesOnly=true` connections. The sample is a starting point. For a Linux host, prefer a route-based VTI/XFRM configuration over a policy-based `leftsubnet`/`rightsubnet` tunnel, and make sure the kernel installs routes for the on-premises CIDRs. Configure each tunnel with its own outside address and PSK. The PSK values are generated into Secrets Manager, encrypted with the `platform` KMS key; they are deliberately **not** CloudFormation outputs:
 
 ```bash
 # Repeat for Tunnel1PreSharedKeySecretArn and Tunnel2PreSharedKeySecretArn.
