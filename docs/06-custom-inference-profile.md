@@ -83,7 +83,7 @@ cd cdk
 npx cdk deploy ClaudeGatewayBuildMachineStack ClaudeGatewayStack \
   -c oidcIssuer=https://your-org.okta.com \
   -c oidcClientId=0oaXXXXXXXXXXXXXXXXX \
-  -c oidcClientSecret="<your Okta app's client secret>" \
+  -c oidcClientSecretArn=<ARN of the pre-created Okta client secret> \
   -c adminOktaGroupName=claude-gateway-admins
 ```
 

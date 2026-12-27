@@ -7,7 +7,7 @@ cd cdk
 npx cdk destroy --all \
   -c oidcIssuer=https://your-org.okta.com \
   -c oidcClientId=0oaXXXXXXXXXXXXXXXXX \
-  -c oidcClientSecret="<your Okta app's client secret>" \
+  -c oidcClientSecretArn=<ARN of the pre-created Okta client secret> \
   -c adminOktaGroupName=claude-gateway-admins \
   -c connectivity=s2s-vpn \
   -c customerGatewayIp=<the value used for deploy> \
@@ -37,11 +37,12 @@ This deletes, in reverse dependency order: the optional egress firewall stack (N
 - **The customer-managed KMS keys.** `ClaudeGatewayKeysStack` uses `RemovalPolicy.RETAIN`, so the `platform`, `audit` and `prompt-data` keys survive `cdk destroy` and remain enabled and billable. That is deliberate for a long-lived environment: the keys are encryption boundaries, and losing one makes every encrypted log, secret and database snapshot unreadable. Only a disposable test deployment should schedule them for deletion; see [Ephemeral test teardown](#ephemeral-test-teardown-required).
 - **The Aurora final snapshot.** `ClaudeGatewayDatabaseStack` uses `RemovalPolicy.SNAPSHOT`, so deleting the cluster creates a final snapshot encrypted with the `platform` key. Keep it for a long-lived environment; delete it for an ephemeral test deployment. The cluster also has `deletionProtection: true`, which must be disabled before `cdk destroy` can succeed.
 - **CloudWatch Logs data.** The gateway and admin-console log groups are deleted with their stacks (they currently use `RemovalPolicy.DESTROY`). The Site-to-Site VPN tunnel log group and the optional Network Firewall log group use `RemovalPolicy.RETAIN` and remain after teardown so the audit record is not lost; delete them explicitly for an ephemeral test deployment, or if your retention policy allows. RDS-created PostgreSQL export log groups under `/aws/rds/cluster/` are not managed by this CDK app; delete them explicitly for an ephemeral test deployment.
+- **The pre-created Okta client secret.** `ClaudeGatewaySecretsStack` imports the secret by ARN (`oidcClientSecretArn`) and does not own it, so `cdk destroy` leaves it in Secrets Manager. Delete it yourself if you no longer need it, and remove any customer-managed KMS grant you added for the gateway execution role. The stack-generated JWT, admin write-key, and console session secrets are deleted with the stack.
 - **Your Okta application and group.** These are outside AWS and untouched by `cdk destroy`. Delete the Okta app registration and admin group yourself if you no longer need them.
 
 ## Ephemeral test teardown (required)
 
-For a temporary validation deployment, `cdk destroy --all` is only the first step. Teardown is not complete until the temporary customer-gateway resources, retained VPN/firewall log groups, Aurora final snapshot and PostgreSQL export log group are deleted, and the retained KMS keys are scheduled for deletion. Do **not** use this section for an environment whose encrypted data or audit logs must remain readable.
+For a temporary validation deployment, `cdk destroy --all` is only the first step. Teardown is not complete until the temporary customer-gateway resources, retained VPN/firewall log groups, Aurora final snapshot and PostgreSQL export log group are deleted, the retained KMS keys are scheduled for deletion, and the OIDC client secret created for the test is deleted. Do **not** use this section for an environment whose encrypted data or audit logs must remain readable.
 
 1. **Before destroying the stacks, capture the three KMS key ARNs created by this deployment.** Use the same terminal for the later steps so these values are available. If you are using a temporary AWS profile or shell environment, reload it before continuing.
 

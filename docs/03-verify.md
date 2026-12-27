@@ -169,3 +169,20 @@ aws ecs stop-task \
 ```
 Expect no non-200 responses, and expect ECS to replace the task until two are running again. The connected-CLI equivalent requires working Okta/Entra authentication and remains deferred until an IdP is available.
 The approximately 100-session streaming load test also requires CLI authentication. Run it only in a non-production copy with `load_test_mode` enabled, never on a live gateway, and confirm CPU stays below the 60% scale target.
+
+## 3.10 OIDC client secret handling (PLAN 0.11)
+
+This check does not require an IdP. The deployment references a pre-created secret; it does not create one. Confirm the secret still exists in Secrets Manager and that no secret value reached the synthesized templates or context:
+
+```bash
+aws secretsmanager describe-secret \
+  --secret-id <your-oidc-client-secret-arn> \
+  --query '{Arn:ARN,Name:Name,KmsKeyId:KmsKeyId}' \
+  --region <your-region>
+
+# Run from the repo root after cdk synth. Both greps must return no matches.
+grep -R '"SecretString"' cdk/cdk.out/*.template.json
+grep -n 'oidcClientSecret=' cdk/cdk.context.json
+```
+
+`grep` exits 1 with no output when there are no matches. The generated JWT, admin write-key, and console session secrets use `GenerateSecretString` and are expected in the templates; the Okta client secret must not appear as a `SecretString` value. Only `oidcClientSecretArn` may appear in context.

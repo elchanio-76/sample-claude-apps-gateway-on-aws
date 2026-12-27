@@ -27,7 +27,7 @@ npx tsc --noEmit       # required pre-PR type check
 npx cdk synth \
   -c oidcIssuer=https://example.okta.com \
   -c oidcClientId=placeholder \
-  -c oidcClientSecret=placeholder \
+  -c oidcClientSecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:okta-client-secret-AbCdEf \
   -c connectivity=s2s-vpn \
   -c customerGatewayIp=203.0.113.10 \
   -c customerGatewayAsn=65000 \
@@ -35,7 +35,7 @@ npx cdk synth \
 npx cdk deploy --all \
   -c oidcIssuer=https://your-org.okta.com \
   -c oidcClientId=0oaXXXXXXXXXXXXXXXXX \
-  -c oidcClientSecret="<real Okta client secret>" \
+  -c oidcClientSecretArn=<ARN of the pre-created Okta client secret> \
   -c adminOktaGroupName=claude-gateway-admins \
   -c connectivity=s2s-vpn \
   -c customerGatewayIp=<customer gateway public IPv4> \
@@ -43,7 +43,7 @@ npx cdk deploy --all \
   -c onPremCidrs=10.20.0.0/16,10.30.0.0/16
 ```
 
-`npm test` runs the Jest assertion suite in `cdk/test/` (one file per stack, no snapshots). `oidcIssuer`, `oidcClientId`, and `oidcClientSecret` are required at synth/deploy time. `connectivity` defaults to `s2s-vpn`, which additionally requires `customerGatewayIp`, `customerGatewayAsn` (unless `staticRoutes=true`) and `onPremCidrs`; use `connectivity=tgw` with `transitGatewayId` or `connectivity=none` for customer-managed networking. `egressFirewall` defaults to `false`; set it to `true` to create the optional Network Firewall stack, and use `egressFirewallAdditionalDomains` for extra IdP/proxy hostnames. Context values are written to `cdk.context.json`; do not commit real secrets there.
+`npm test` runs the Jest assertion suite in `cdk/test/` (one file per stack, no snapshots). `oidcIssuer`, `oidcClientId`, and `oidcClientSecretArn` are required at synth/deploy time. The Okta client secret is created in Secrets Manager beforehand and only its ARN is passed, so the value never enters `cdk.context.json` or the synthesized template; the legacy plaintext `oidcClientSecret` context key is rejected. `connectivity` defaults to `s2s-vpn`, which additionally requires `customerGatewayIp`, `customerGatewayAsn` (unless `staticRoutes=true`) and `onPremCidrs`; use `connectivity=tgw` with `transitGatewayId` or `connectivity=none` for customer-managed networking. `egressFirewall` defaults to `false`; set it to `true` to create the optional Network Firewall stack, and use `egressFirewallAdditionalDomains` for extra IdP/proxy hostnames. Context values are written to `cdk.context.json`; do not commit real secrets there.
 
 The opt-in emulator test exercises the Network Firewall control plane without deploying the gateway. Start AWS Emulator, source `~/.aws/emulator/9297.env`, then run `AWS_EMULATOR=1 NODE_EXTRA_CA_CERTS=$HOME/.aws/emulator/9297/ca.pem npx jest test/emulator-egress-firewall.test.ts --runInBand` from `cdk/`. Without `AWS_EMULATOR=1`, that file is skipped by `npm test`. The emulator cannot verify packet filtering or IAM enforcement; keep the live checks in `docs/03-verify.md` for those.
 

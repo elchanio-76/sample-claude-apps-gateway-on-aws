@@ -1,6 +1,6 @@
 # 2. Deploy
 
-These are the literal steps to deploy this repo into your own AWS account. Complete [01-prerequisites.md](01-prerequisites.md) first — you need an Okta client ID, issuer, and admin group name before starting.
+These are the literal steps to deploy this repo into your own AWS account. Complete [01-prerequisites.md](01-prerequisites.md) first — you need an Okta client ID, issuer, admin group name, and the ARN of the Secrets Manager secret holding the client secret before starting.
 
 ## 2.1 Install and bootstrap
 
@@ -24,7 +24,7 @@ For the default dev/test Site-to-Site VPN, pass your customer gateway's public I
 npx cdk deploy --all \
   -c oidcIssuer=https://your-org.okta.com \
   -c oidcClientId=0oaXXXXXXXXXXXXXXXXX \
-  -c oidcClientSecret="<your Okta app's client secret>" \
+  -c oidcClientSecretArn=<ARN of the pre-created Okta client secret> \
   -c adminOktaGroupName=claude-gateway-admins \
   -c connectivity=s2s-vpn \
   -c customerGatewayIp=<your customer gateway public IPv4> \
@@ -70,7 +70,7 @@ AWS API traffic does not go through the firewall: interface endpoints and the S3
    npx cdk destroy ClaudeGatewayEgressFirewallStack \
      -c oidcIssuer=https://your-org.okta.com \
      -c oidcClientId=0oaXXXXXXXXXXXXXXXXX \
-     -c oidcClientSecret="<your Okta app's client secret>" \
+     -c oidcClientSecretArn=<ARN of the pre-created Okta client secret> \
      -c connectivity=s2s-vpn \
      -c customerGatewayIp=<the value used for deploy> \
      -c customerGatewayAsn=65000 \
@@ -109,9 +109,9 @@ aws ec2 describe-instances \
 
 `PublicIpAddress` is absent for the private build instance. The instance is terminated automatically when the build finishes, so this command returns no rows after a successful deploy; run it during a rebuild (for example after changing `gateway/Dockerfile`) to observe the temporary instance.
 
-The real Okta client secret is a required parameter here, passed the same way as `oidcIssuer` and `oidcClientId`, because the gateway validates its full configuration schema at boot and treats `client_secret` as required — an earlier design that deployed with an empty placeholder secret and asked you to fill it in afterward caused the gateway to crash-loop on every launch attempt, since ECS Express Mode gives up and CloudFormation rolls back the whole stack before there's ever a chance to patch it in.
+The Okta client secret is created in Secrets Manager before the deploy ([01-prerequisites.md](01-prerequisites.md)) and referenced by ARN, because the gateway validates its full configuration schema at boot and treats `client_secret` as required — an earlier design that deployed with an empty placeholder secret and asked you to fill it in afterward caused the gateway to crash-loop on every launch attempt, since ECS Express Mode gives up and CloudFormation rolls back the whole stack before there's ever a chance to patch it in. The secret must therefore exist before `ClaudeGatewayStack` creates the ECS service.
 
-**This is a reference/PoC-oriented pattern, not a production recommendation.** CDK context values (`-c`) are written verbatim to `cdk.context.json` on disk and appear in the synthesized CloudFormation template, so the secret is not protected from anyone with read access to your working directory or CloudFormation console/API in this account. For a production deployment, source the secret from an existing out-of-band Secrets Manager entry that CDK references by ARN instead of passing the plaintext value through context.
+Only the ARN passes through CDK context. The secret value never leaves Secrets Manager, so it cannot appear in `cdk.context.json` or the synthesized template. The deployment does not create, rotate, or delete the secret. If the secret uses a customer-managed KMS key, grant the gateway's task execution role `kms:Decrypt` on that key so ECS can inject it at task start.
 
 CDK will prompt you to approve IAM policy changes before creating any of the roles described in [the architecture overview](../README.md#architecture) — this is expected the first time; review and accept.
 
