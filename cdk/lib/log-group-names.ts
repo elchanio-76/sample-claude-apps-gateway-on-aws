@@ -7,8 +7,9 @@
  * Logs Insights queries, metric filters and runbooks in B3, B5 and C10
  * independent of CloudFormation's random suffixes.
  *
- * 0.6c adds the S2S tunnel log group and C6 adds the OTEL collector log
- * group; add their names here and to `auditLogGroupNames` in bin/app.ts.
+ * 0.6c adds the S2S tunnel log group, 0.8 adds the Network Firewall log
+ * group, and C6 adds the OTEL collector log group; add their names here
+ * and to `auditLogGroupNames` in bin/app.ts.
  *
  * Site-to-Site VPN log delivery updates a CloudWatch Logs resource policy
  * for the destination. AWS recommends the `/aws/vendedlogs/` prefix so the
@@ -17,3 +18,4 @@
 export const GATEWAY_LOG_GROUP_NAME = '/claude-gateway/gateway';
 export const ADMIN_CONSOLE_LOG_GROUP_NAME = '/claude-gateway/admin-console';
 export const S2S_VPN_TUNNEL_LOG_GROUP_NAME = '/aws/vendedlogs/claude-gateway/site-to-site-vpn';
+export const NETWORK_FIREWALL_LOG_GROUP_NAME = '/aws/vendedlogs/claude-gateway/network-firewall';

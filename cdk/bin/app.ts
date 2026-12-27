@@ -6,6 +6,7 @@ import { KeysStack } from '../lib/keys-stack';
 import {
   ADMIN_CONSOLE_LOG_GROUP_NAME,
   GATEWAY_LOG_GROUP_NAME,
+  NETWORK_FIREWALL_LOG_GROUP_NAME,
   S2S_VPN_TUNNEL_LOG_GROUP_NAME,
 } from '../lib/log-group-names';
 import { DatabaseStack } from '../lib/database-stack';
@@ -18,6 +19,7 @@ import {
   ConnectivityStack,
 } from '../lib/connectivity-stack';
 import { applyComplianceChecks, applyComplianceSuppressions } from '../lib/compliance';
+import { EgressFirewallStack } from '../lib/egress-firewall-stack';
 
 const app = new cdk.App();
 
@@ -117,21 +119,35 @@ const customerGatewayAsn = customerGatewayAsnRaw === undefined
 const customerGatewayIp = app.node.tryGetContext('customerGatewayIp');
 const transitGatewayId = app.node.tryGetContext('transitGatewayId');
 
-const network = new NetworkStack(app, 'ClaudeGatewayNetworkStack', { env });
+// Egress filtering is opt-in. Network Firewall has a high hourly per-AZ
+// endpoint charge and some customers use their own egress appliance, so a
+// default `cdk deploy --all` must not create the firewall stack (Q9).
+const egressFirewall = contextBoolean('egressFirewall', false);
+const egressFirewallAdditionalDomains = contextList('egressFirewallAdditionalDomains') ?? [];
+
+const network = new NetworkStack(app, 'ClaudeGatewayNetworkStack', {
+  env,
+  egressFirewall,
+});
 
 // Customer-managed keys are created before the services that will use them.
-// 0.3 creates only the keys and their access boundaries; later steps attach
-// them to Aurora, Secrets Manager, ECR, log groups, CloudTrail and Bedrock
-// invocation logging. The audit key's CloudWatch Logs grant is scoped to
-// the stable log group names in log-group-names.ts; C6 adds the OTEL log
-// group to this list.
+// 0.9 attaches the platform key to Aurora storage. Later steps attach it to
+// Secrets Manager and ECR, and attach the audit key to log groups and
+// CloudTrail and the prompt-data key to Bedrock invocation logging. The
+// audit key's CloudWatch Logs grant is scoped to the stable log group names
+// in log-group-names.ts; C6 adds the OTEL log group to this list.
+const auditLogGroupNames = [
+  GATEWAY_LOG_GROUP_NAME,
+  ADMIN_CONSOLE_LOG_GROUP_NAME,
+  S2S_VPN_TUNNEL_LOG_GROUP_NAME,
+];
+if (egressFirewall) {
+  auditLogGroupNames.push(NETWORK_FIREWALL_LOG_GROUP_NAME);
+}
+
 const keys = new KeysStack(app, 'ClaudeGatewayKeysStack', {
   env,
-  auditLogGroupNames: [
-    GATEWAY_LOG_GROUP_NAME,
-    ADMIN_CONSOLE_LOG_GROUP_NAME,
-    S2S_VPN_TUNNEL_LOG_GROUP_NAME,
-  ],
+  auditLogGroupNames,
 });
 
 const connectivityStack = new ConnectivityStack(app, 'ClaudeGatewayConnectivityStack', {
@@ -155,6 +171,7 @@ const database = new DatabaseStack(app, 'ClaudeGatewayDatabaseStack', {
   vpc: network.vpc,
   databaseSecurityGroup: network.databaseSecurityGroup,
   privateSubnets: network.privateSubnets,
+  platformKey: keys.platformKey,
 });
 
 const secrets = new SecretsStack(app, 'ClaudeGatewaySecretsStack', {
@@ -172,7 +189,7 @@ const secrets = new SecretsStack(app, 'ClaudeGatewaySecretsStack', {
 const buildMachine = new BuildMachineStack(app, 'ClaudeGatewayBuildMachineStack', {
   env,
   vpc: network.vpc,
-  privateSubnets: network.privateSubnets,
+  buildSubnets: network.buildSubnets,
 });
 
 const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {
@@ -211,6 +228,30 @@ const adminConsole = new AdminConsoleStack(app, 'ClaudeGatewayAdminConsoleStack'
     : [],
 });
 
+// Created only on explicit request. With egressFirewall=false the app has
+// the same eight stacks as before and every private subnet egresses through
+// NAT; there is no Network Firewall resource to deploy or pay for.
+//
+// Lifecycle note: because the stack is absent when the flag is false, CDK
+// cannot delete it on a later deploy. To turn the firewall off, destroy
+// ClaudeGatewayEgressFirewallStack with egressFirewall=true first, then
+// deploy without the flag so NetworkStack restores the NAT routes. See
+// docs/02-deploy.md.
+const egressFirewallStack = egressFirewall
+  ? new EgressFirewallStack(app, 'ClaudeGatewayEgressFirewallStack', {
+      env,
+      vpc: network.vpc,
+      privateSubnets: network.privateSubnets,
+      adminConsoleSubnets: network.adminConsoleSubnets,
+      buildSubnets: network.buildSubnets,
+      firewallSubnets: network.firewallSubnets,
+      publicSubnets: network.publicSubnets,
+      auditKey: keys.auditKey,
+      oidcIssuer,
+      additionalAllowedDomains: egressFirewallAdditionalDomains,
+    })
+  : undefined;
+
 applyComplianceChecks(app);
 applyComplianceSuppressions({
   network,
@@ -220,4 +261,5 @@ applyComplianceSuppressions({
   gateway,
   adminConsole,
   connectivity: connectivityStack,
+  egressFirewall: egressFirewallStack,
 });

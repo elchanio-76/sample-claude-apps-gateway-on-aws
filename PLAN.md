@@ -1,6 +1,6 @@
 # Implementation plan: regulated-FS deployment of the Claude apps gateway
 
-Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 done (customer-gateway tunnels, failover, on-premises reachability, and alarms live-verified; device-flow sign-in deferred); 0.7 implemented (endpoint assertions and synth pass; live NAT/DNS verification pending).**
+Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 done (customer-gateway tunnels, failover, on-premises reachability, and alarms live-verified; device-flow sign-in deferred); 0.7 implemented (endpoint assertions and synth pass; live NAT/DNS verification pending); 0.8 implemented (optional, off by default; AWS Emulator control-plane test passes; live AWS data-plane verification pending); 0.9 implemented (assertion tests, type check and synth/cdk-nag pass; live RDS verification deferred).**
 
 ## Target and constraints
 
@@ -137,8 +137,11 @@ Developer identity comes from Entra at the application layer (gateway OIDC). Wit
 - **Verify:** NAT gateway bytes drop to roughly IdP traffic only. The gateway's STS calls (C1) resolve to endpoint private IPs: `nslookup sts.<region>.amazonaws.com` from a task resolves to a private IP.
 
 **0.8 Egress filtering (optional)** [Q9].
-- **Change:** add AWS Network Firewall with a domain allowlist: the IdP hosts (`login.microsoftonline.com` and related), and the Claude release site for the build machine only.
-- **Verify:** `curl https://example.com` from a gateway task fails. Sign-in still works.
+- **Status:** implemented, off by default. `egressFirewall=true` creates `EgressFirewallStack`; a default `cdk deploy --all` still has eight stacks and no Network Firewall resources. Jest covers the stack and route shapes; an emulator-backed test creates the rule groups, policy, firewall, routes and logging configuration. Live AWS packet filtering and sign-in verification are pending.
+- **Change:** add AWS Network Firewall with a domain allowlist: the IdP hosts (`login.microsoftonline.com` and related), the host from `oidcIssuer`, and the Claude release site for the build machine only. `egressFirewallAdditionalDomains` adds customer IdP/proxy domains.
+- **Change:** give the temporary build machine a dedicated subnet pair so its allowlist can be source-scoped. The firewall endpoints get their own subnet pair. The gateway, admin-console and build subnets route `0.0.0.0/0` to the endpoint in their AZ; firewall subnets route to NAT; public subnets route private CIDRs back to the same endpoint for symmetric return inspection. One firewall resource per AZ keeps endpoint IDs unambiguous because CloudFormation conditions cannot parse the unordered `EndpointIds` list.
+- **Change:** strict-order policy with `aws:drop_strict`; IdP allowlist for the gateway/console subnets; build-only allowlist for `downloads.claude.ai`, `public.ecr.aws`, Debian mirrors and Amazon Linux repositories. Alert and flow logs go to a 400-day log group encrypted with the `audit` key. The default deployment keeps NAT egress unchanged.
+- **Verify:** default and opt-in synth checks confirm the firewall stack is created only on request; assertion tests check the build-only domain scope, default-deny policy, endpoint routes and log encryption. The emulator test exercises the control-plane lifecycle. Live AWS verification: `curl https://example.com` from a gateway private subnet fails, sign-in still works, and an image rebuild reaches the release site.
 
 **0.9 Harden the database.**
 
@@ -151,7 +154,7 @@ Developer identity comes from Entra at the application layer (gateway OIDC). Wit
 | `serverlessV2MinCapacity` | 0.5 (no auto-pause cold starts at 9am for 300 users) |
 | Maximum capacity | 4 ACU, kept |
 | Log exports | Postgres logs to CloudWatch |
-
+- **Status:** implemented. `DatabaseStack` sets `deletionProtection: true`, `RemovalPolicy.SNAPSHOT`, the `platform` CMK on cluster storage, 35-day automated backups, 0.5-4 ACU scaling with no auto-pause, and PostgreSQL log export. `gateway.yaml` sets `admin.audit_retention_days: 400`, keeps `spend_retention_months: 13`, sets `identity_retention_days: 90` as the data-minimization decision for PII, and sets `enforcement.fail_closed_on_error: false` per Q8. Jest, `npx tsc --noEmit`, and synth/cdk-nag pass; the `describe-db-clusters` check is in `docs/03-verify.md` §3.8. The optional reader instance is not added: Aurora storage is already multi-AZ and the extra instance cost is not justified for this reference deployment. The platform key is attached to Aurora storage only; the Secrets Manager attachment remains pending (TASKLOG G13) because cross-stack KMS grant cycles need a deliberate IAM-only design.
 - **Changes in `gateway.yaml`:**
   - `admin.audit_retention_days` set to ≥ 400 [Q5].
   - `spend_retention_months: 13` kept.

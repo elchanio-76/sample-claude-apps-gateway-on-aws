@@ -91,6 +91,26 @@ admin:
     - id: cli-verification
       key: ${GATEWAY_ADMIN_WRITE_KEY}
   admin_groups: ["${ADMIN_OKTA_GROUP_NAME}"]
+  # PLAN 0.9 retention settings.
+  #
+  # Q5 requires the audit trail to be available for at least a year. Keep
+  # admin_audit rows for 400 days; B7 later adds the S3 Object Lock archive
+  # for the longer customer records-retention period.
+  audit_retention_days: 400
+  # Keep the default: a full year plus the current partial month, so
+  # year-over-year FinOps reports stay complete.
+  spend_retention_months: 13
+  # principal_emails holds developer email, display name and groups (PII).
+  # Keep the 90-day default as the privacy/data-minimization decision:
+  # deprovisioned identities age out while their spend counters remain.
+  identity_retention_days: 90
+
+# Q8: spend enforcement fails open when PostgreSQL is unavailable, so a
+# store outage does not take inference down. Set true to fail closed (which
+# requires the admin block above) only if the business prefers blocking all
+# requests over allowing unchecked spend.
+enforcement:
+  fail_closed_on_error: false
 
 managed:
   policies:

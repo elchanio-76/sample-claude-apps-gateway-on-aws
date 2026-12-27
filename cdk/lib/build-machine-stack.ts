@@ -10,7 +10,12 @@ import * as path from 'path';
 
 export interface BuildMachineStackProps extends cdk.StackProps {
   readonly vpc: ec2.Vpc;
-  readonly privateSubnets: ec2.ISubnet[];
+  /**
+   * Dedicated build subnet pair. Keeping the temporary builder out of the
+   * gateway's subnets lets the optional egress firewall allow the Claude
+   * release site for the build machine only (PLAN 0.8).
+   */
+  readonly buildSubnets: ec2.ISubnet[];
 }
 
 /**
@@ -117,10 +122,11 @@ export class BuildMachineStack extends cdk.Stack {
       roles: [buildRole.roleName],
     });
 
-    // One private subnet is enough: the instance only needs NAT egress to
-    // fetch the release binary, source assets, and AWS APIs. It has no
-    // public IP and no inbound security-group rules.
-    const buildSubnet = props.privateSubnets[0];
+    // One subnet is enough: the instance only needs egress to fetch the
+    // release binary, source assets, and AWS APIs. It has no public IP and
+    // no inbound security-group rules. The dedicated build subnet keeps it
+    // separate from the gateway tasks for egress filtering (PLAN 0.8).
+    const buildSubnet = props.buildSubnets[0];
 
     // Custom Resource: launches the temporary instance, waits for it to
     // register with SSM, then runs the actual build/push via

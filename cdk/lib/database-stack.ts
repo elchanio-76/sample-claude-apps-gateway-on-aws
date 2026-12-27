@@ -1,5 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import * as rds from 'aws-cdk-lib/aws-rds';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
@@ -13,6 +14,10 @@ export interface DatabaseStackProps extends cdk.StackProps {
   // selected by subnet type: the VPC also has a dedicated admin-console
   // private pair, and the database must not span it.
   readonly privateSubnets: ec2.ISubnet[];
+  // PLAN 0.9: the platform CMK encrypts Aurora storage. Storage encryption
+  // is transparent to the gateway; the task roles do not need decrypt
+  // grants on this key.
+  readonly platformKey: kms.IKey;
 }
 
 /**
@@ -30,10 +35,15 @@ export interface DatabaseStackProps extends cdk.StackProps {
  * `unsafeUnwrap()` is a real anti-pattern (the name is a warning, not a
  * suggestion) -- it can leak the secret value into the synthesized
  * CloudFormation template. Instead, a small Lambda-backed Custom Resource
- * runs once at deploy time, reads the RDS-managed secret's username and
- * password via `secretsmanager:GetSecretValue`, and writes the combined URL
- * into a second secret via `secretsmanager:PutSecretValue`. Neither value
- * ever appears in the CDK template or CloudFormation console.
+ * runs once at deploy time, reads the cluster credential secret's username
+ * and password via `secretsmanager:GetSecretValue`, and writes the combined
+ * URL into a second secret via `secretsmanager:PutSecretValue`. Neither
+ * value ever appears in the CDK template or CloudFormation console.
+ *
+ * PLAN 0.9 hardens the cluster itself: deletion protection, a final
+ * snapshot on removal, the `platform` CMK for storage, 35 days of automated
+ * backups, a 0.5 ACU minimum (no auto-pause), and PostgreSQL log export to
+ * CloudWatch.
  */
 export class DatabaseStack extends cdk.Stack {
   public readonly cluster: rds.DatabaseCluster;
@@ -60,26 +70,35 @@ export class DatabaseStack extends cdk.Stack {
       securityGroups: [props.databaseSecurityGroup],
       credentials: rds.Credentials.fromGeneratedSecret('gateway'),
       defaultDatabaseName: 'claude_gateway',
-      serverlessV2MinCapacity: 0,
+      // 0.5 ACU minimum: no auto-pause. With 250-300 developers, the first
+      // request after an idle night must not wait for the cluster to
+      // resume, and the gateway's readiness probe depends on the store.
+      serverlessV2MinCapacity: 0.5,
       serverlessV2MaxCapacity: 4,
       writer: rds.ClusterInstance.serverlessV2('Writer'),
       storageEncrypted: true,
-      // This is a reference/sample deployment meant to be torn down easily;
-      // production deployments should set this true and add a retained
-      // final snapshot policy.
-      deletionProtection: false,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      storageEncryptionKey: props.platformKey,
+      // PLAN 0.9 allows 14-35 days; the regulated target takes the longest
+      // automated-backup window.
+      backup: {
+        retention: cdk.Duration.days(35),
+      },
+      // PostgreSQL server logs to CloudWatch for audit/troubleshooting.
+      // RDS creates the log group; retention/KMS hardening for exported
+      // logs is handled separately from the cluster resource.
+      cloudwatchLogsExports: ['postgresql'],
+      // A stack delete must not silently destroy the gateway's system of
+      // record. CloudFormation takes a final snapshot on delete;
+      // docs/05-cleanup.md covers disabling deletion protection and
+      // removing that snapshot for disposable test deployments.
+      deletionProtection: true,
+      removalPolicy: cdk.RemovalPolicy.SNAPSHOT,
     });
 
-    // Aurora Serverless v2 auto-pause isn't yet a first-class CDK prop on
-    // ClusterInstance as of this CDK version, so it's set via an escape
-    // hatch on the underlying CFN resource.
-    const cfnCluster = this.cluster.node.defaultChild as rds.CfnDBCluster;
-    cfnCluster.serverlessV2ScalingConfiguration = {
-      minCapacity: 0,
-      maxCapacity: 4,
-      secondsUntilAutoPause: 1800,
-    };
+    // The old auto-pause escape hatch is intentionally gone: Aurora only
+    // accepts `secondsUntilAutoPause` when the minimum is 0 ACU, and 0.9
+    // sets the minimum to 0.5. Keeping the escape hatch would override the
+    // CDK prop and silently re-enable auto-pause.
 
     // Placeholder secret; its real value is written by the Custom Resource
     // below immediately after the cluster becomes available. Creating it

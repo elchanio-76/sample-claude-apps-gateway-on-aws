@@ -37,6 +37,8 @@ export interface ComplianceStacks {
   readonly gateway: cdk.Stack;
   readonly adminConsole: cdk.Stack;
   readonly connectivity: cdk.Stack;
+  /** Optional Network Firewall stack; absent unless egressFirewall=true. */
+  readonly egressFirewall?: cdk.Stack;
 }
 
 // CDK's Lambda-backed custom resources and their provider framework
@@ -97,7 +99,8 @@ const secretsBaseline: cdk.Acknowledgment[] = [
   },
   {
     id: 'NIST.800.53.R5::NIST.800.53.R5-SecretsManagerUsingKMSKey',
-    reason: 'PLAN 0.3 encrypts Secrets Manager with the platform CMK.',
+    reason:
+      'PLAN 0.3 created the platform CMK and 0.9 attached it to Aurora. The Secrets Manager attachment is still pending; TASKLOG G13 tracks secret hardening.',
   },
 ];
 
@@ -150,23 +153,9 @@ export function applyComplianceSuppressions(stacks: ComplianceStacks): void {
     ...lambdaBaseline,
     ...secretsBaseline,
     {
-      id: 'AwsSolutions::AwsSolutions-RDS10',
-      reason:
-        'PLAN 0.9 enables deletion protection and a SNAPSHOT removal policy.',
-    },
-    {
-      id: 'NIST.800.53.R5::NIST.800.53.R5-RDSInstanceDeletionProtectionEnabled',
-      reason:
-        'PLAN 0.9 enables deletion protection and a SNAPSHOT removal policy.',
-    },
-    {
       id: 'AwsSolutions::AwsSolutions-RDS6',
       reason:
         'The gateway connects with a generated Secrets Manager password; IAM database authentication would require gateway support. TASKLOG G13.',
-    },
-    {
-      id: 'NIST.800.53.R5-RDSLoggingEnabled',
-      reason: 'PLAN 0.9 exports PostgreSQL logs to CloudWatch.',
     },
     {
       id: 'NIST.800.53.R5::NIST.800.53.R5-RDSEnhancedMonitoringEnabled',
@@ -176,12 +165,11 @@ export function applyComplianceSuppressions(stacks: ComplianceStacks): void {
     {
       id: 'NIST.800.53.R5::NIST.800.53.R5-RDSInBackupPlan',
       reason:
-        'PLAN 0.9 adds automated backup retention; an AWS Backup plan is tracked in TASKLOG G13.',
+        'Aurora automated backups are retained for 35 days; an AWS Backup plan is tracked in TASKLOG G13.',
     },
     {
       id: 'NIST.800.53.R5::NIST.800.53.R5-RDSInstancePublicAccess',
-      reason:
-        'The cluster is in private subnets with no public route. PLAN 0.9 hardens the cluster.',
+      reason: 'The cluster is in private subnets with no public route.',
     },
     {
       id: 'CloudFormation-Validate::E9006',

@@ -159,7 +159,7 @@ export class KeysStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'PlatformKeyArn', {
       value: this.platformKey.keyArn,
       description:
-        'CMK for Aurora, Secrets Manager and ECR. Attached to those services by later plan steps.',
+        'CMK for Aurora, Secrets Manager and ECR. Attached to Aurora storage by PLAN 0.9; Secrets Manager and ECR follow.',
     });
     new cdk.CfnOutput(this, 'AuditKeyArn', {
       value: this.auditKey.keyArn,

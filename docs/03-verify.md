@@ -78,3 +78,54 @@ getent hosts <your-account-id>.dkr.ecr.<your-region>.amazonaws.com
 ```
 
 Both must return private VPC addresses, not public IPs. The NAT gateway's `AWS/NATGateway` `BytesOutToDestination` metric should be near zero at idle; the remaining runtime traffic is the IdP, with build-time release downloads and package installs accounting for short bursts.
+
+## 3.7 Optional egress firewall (only with `-c egressFirewall=true`)
+
+Skip this section if the deployment uses the default unfiltered NAT egress. If the optional firewall stack is enabled, first confirm that the firewall is ready and has one endpoint per AZ:
+
+```bash
+for firewall in claude-gateway-egress claude-gateway-egress-2; do
+  aws network-firewall describe-firewall \
+    --firewall-name "$firewall" \
+    --query 'FirewallStatus.{Status:Status,Endpoints:SyncStates}' \
+    --region <your-region>
+done
+
+aws logs describe-log-groups \
+  --log-group-name-prefix /aws/vendedlogs/claude-gateway/network-firewall \
+  --query 'logGroups[].{Name:logGroupName,Retention:retentionInDays,KmsKey:kmsKeyId}' \
+  --region <your-region>
+```
+
+Each firewall must report `READY`, and its `SyncStates` map must contain an `Attachment.EndpointId` for its AZ. The log group must report 400 days and the `audit` KMS key ARN.
+
+Then confirm the route tables. Workload subnets must default-route to a firewall endpoint, firewall subnets must default-route to NAT, and public subnet route tables must route each private subnet CIDR to a firewall endpoint for symmetric return inspection:
+
+```bash
+aws ec2 describe-route-tables \
+  --filters "Name=vpc-id,Values=<vpc-id>" \
+  --query 'RouteTables[].{RouteTable:RouteTableId,Routes:Routes[].[DestinationCidrBlock,GatewayId,NatGatewayId]}' \
+  --region <your-region>
+```
+
+For the data-plane gate, launch a short-lived test instance in a gateway private subnet and run:
+
+```bash
+curl -sS --max-time 10 https://example.com
+```
+
+It must fail. Then complete the normal Okta/Entra device-flow sign-in from the private network and confirm `/readyz` returns 200; the IdP allowlist must permit that flow. Trigger an image rebuild as well, so the build machine proves that its own allowlist still reaches the Claude release site, Debian mirrors, Amazon Linux repositories, and ECR. The emulator test covers the control-plane lifecycle only; it cannot prove packet filtering.
+
+## 3.8 Database hardening
+
+This infrastructure check does not require an IdP. Confirm the cluster's protection, encryption, backup, scaling and logging settings:
+
+```bash
+aws rds describe-db-clusters \
+  --query 'DBClusters[?DatabaseName==`claude_gateway`].{Cluster:DBClusterIdentifier,StorageEncrypted:StorageEncrypted,DeletionProtection:DeletionProtection,KmsKey:KmsKeyId,BackupRetention:BackupRetentionPeriod,MinCapacity:ServerlessV2ScalingConfiguration.MinCapacity,MaxCapacity:ServerlessV2ScalingConfiguration.MaxCapacity,LogExports:EnabledCloudwatchLogsExports}' \
+  --region <your-region>
+```
+
+Expect `DeletionProtection: true`, the `platform` KMS key ARN, `BackupRetention: 35`, `MinCapacity: 0.5`, `MaxCapacity: 4`, and `postgresql` in `LogExports`. The scaling configuration must not contain `SecondsUntilAutoPause`; PLAN 0.9 keeps a 0.5 ACU floor so the cluster never pauses. Also confirm the cluster's `StorageEncrypted` is `true` and its final-snapshot policy is exercised only during teardown.
+
+The gateway retention settings live in `gateway/gateway.yaml`: `admin.audit_retention_days: 400`, `spend_retention_months: 13`, `identity_retention_days: 90`, and `enforcement.fail_closed_on_error: false` (fail open per Q8).

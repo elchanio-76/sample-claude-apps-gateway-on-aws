@@ -17,18 +17,31 @@ npx cdk destroy --all \
 
 The context values must match what you deployed with (CDK uses them to re-synthesize the same stacks before destroying them). For `staticRoutes`, `tgw`, or `none`, pass the corresponding mode-specific values from [02-deploy.md](02-deploy.md) instead. Confirm each stack's deletion when prompted.
 
-This deletes, in reverse dependency order: both ECS Express Mode services (and the load balancers, target groups, and security groups Express Mode created for them), the Aurora Serverless v2 cluster, the connectivity resources (Site-to-Site VPN/TGW attachment and the connectivity NACLs), the generated Secrets Manager secrets, and the VPC (NAT Gateway, subnets, interface/gateway endpoints).
+**Disable Aurora deletion protection before destroying.** PLAN 0.9 sets `deletionProtection: true` on the gateway cluster, so `cdk destroy --all` fails until it is turned off:
+
+```bash
+CLUSTER_ID=$(aws rds describe-db-clusters \
+  --query 'DBClusters[?DatabaseName==`claude_gateway`].DBClusterIdentifier | [0]' \
+  --output text --region <your-region>)
+aws rds modify-db-cluster \
+  --db-cluster-identifier "$CLUSTER_ID" \
+  --no-deletion-protection \
+  --region <your-region>
+```
+
+This deletes, in reverse dependency order: the optional egress firewall stack (Network Firewall, its policy/rule groups, and the firewall routes), both ECS Express Mode services (and the load balancers, target groups, and security groups Express Mode created for them), the Aurora Serverless v2 cluster (leaving a final DB cluster snapshot because PLAN 0.9 uses `RemovalPolicy.SNAPSHOT`), the connectivity resources (Site-to-Site VPN/TGW attachment and the connectivity NACLs), the generated Secrets Manager secrets, and the VPC (NAT Gateway, subnets, interface/gateway endpoints). If the optional firewall was enabled, pass `-c egressFirewall=true` with the same context so `cdk destroy --all` includes it. Omitting the flag does not delete the firewall stack; it only removes it from the app, and the remaining firewall routes block VPC deletion. To disable the firewall without destroying the rest of the deployment, follow the two-step procedure in [02-deploy.md](02-deploy.md#optional-filter-egress-with-aws-network-firewall).
 
 ## What `cdk destroy` does not clean up
 
 - **ECR repositories and their images.** `DockerImageAsset` creates a shared CDK bootstrap ECR repository (`cdk-hnb659fds-container-assets-<account>-<region>`) that isn't tied to these stacks' lifecycle — it may be used by other CDK apps in the same account/region too. It is not deleted by `cdk destroy`. If you want to remove the images from this deployment, either delete the specific image tags manually or leave it — a [lifecycle policy](https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html) to expire untagged/old images automatically is a reasonable alternative to manual cleanup if you deploy this repeatedly.
 - **The customer-managed KMS keys.** `ClaudeGatewayKeysStack` uses `RemovalPolicy.RETAIN`, so the `platform`, `audit` and `prompt-data` keys survive `cdk destroy` and remain enabled and billable. That is deliberate for a long-lived environment: the keys are encryption boundaries, and losing one makes every encrypted log, secret and database snapshot unreadable. Only a disposable test deployment should schedule them for deletion; see [Ephemeral test teardown](#ephemeral-test-teardown-required).
-- **CloudWatch Logs data.** The gateway and admin-console log groups are deleted with their stacks (they currently use `RemovalPolicy.DESTROY`). The Site-to-Site VPN tunnel log group uses `RemovalPolicy.RETAIN` and remains after teardown so the audit record is not lost; delete it explicitly for an ephemeral test deployment, or if your retention policy allows.
+- **The Aurora final snapshot.** `ClaudeGatewayDatabaseStack` uses `RemovalPolicy.SNAPSHOT`, so deleting the cluster creates a final snapshot encrypted with the `platform` key. Keep it for a long-lived environment; delete it for an ephemeral test deployment. The cluster also has `deletionProtection: true`, which must be disabled before `cdk destroy` can succeed.
+- **CloudWatch Logs data.** The gateway and admin-console log groups are deleted with their stacks (they currently use `RemovalPolicy.DESTROY`). The Site-to-Site VPN tunnel log group and the optional Network Firewall log group use `RemovalPolicy.RETAIN` and remain after teardown so the audit record is not lost; delete them explicitly for an ephemeral test deployment, or if your retention policy allows. RDS-created PostgreSQL export log groups under `/aws/rds/cluster/` are not managed by this CDK app; delete them explicitly for an ephemeral test deployment.
 - **Your Okta application and group.** These are outside AWS and untouched by `cdk destroy`. Delete the Okta app registration and admin group yourself if you no longer need them.
 
 ## Ephemeral test teardown (required)
 
-For a temporary validation deployment, `cdk destroy --all` is only the first step. Teardown is not complete until the temporary customer-gateway resources and retained VPN log group are deleted, and the retained KMS keys are scheduled for deletion. Do **not** use this section for an environment whose encrypted data or audit logs must remain readable.
+For a temporary validation deployment, `cdk destroy --all` is only the first step. Teardown is not complete until the temporary customer-gateway resources, retained VPN/firewall log groups, Aurora final snapshot and PostgreSQL export log group are deleted, and the retained KMS keys are scheduled for deletion. Do **not** use this section for an environment whose encrypted data or audit logs must remain readable.
 
 1. **Before destroying the stacks, capture the three KMS key ARNs created by this deployment.** Use the same terminal for the later steps so these values are available. If you are using a temporary AWS profile or shell environment, reload it before continuing.
 
@@ -43,17 +56,58 @@ For a temporary validation deployment, `cdk destroy --all` is only the first ste
 
    The file contains the `platform`, `audit`, and `prompt-data` ARNs for this deployment only. Do not substitute a broad `kms list-keys` result, which can include keys belonging to other deployments.
 
-2. **Run `cdk destroy --all`** using the deployment's exact context values, as shown above.
+   Also capture the Aurora cluster identifier for the final-snapshot and log-group cleanup:
 
-3. **Delete the retained Site-to-Site VPN tunnel log group**, if this deployment used `connectivity=s2s-vpn`:
+   ```bash
+   CLUSTER_ID=$(aws rds describe-db-clusters \
+     --query 'DBClusters[?DatabaseName==`claude_gateway`].DBClusterIdentifier | [0]' \
+     --output text --region <your-region>)
+   echo "$CLUSTER_ID"
+   ```
+
+2. **Disable Aurora deletion protection** so `cdk destroy` can delete the database stack:
+
+   ```bash
+   aws rds modify-db-cluster \
+     --db-cluster-identifier "$CLUSTER_ID" \
+     --no-deletion-protection \
+     --region <your-region>
+   ```
+
+3. **Run `cdk destroy --all`** using the deployment's exact context values, as shown above.
+
+4. **Delete the retained Site-to-Site VPN tunnel log group**, if this deployment used `connectivity=s2s-vpn`, and the Network Firewall log group, if it used `egressFirewall=true`. Also delete the RDS-created PostgreSQL export log group:
 
    ```bash
    aws logs delete-log-group \
      --log-group-name /aws/vendedlogs/claude-gateway/site-to-site-vpn \
      --region <your-region>
+   aws logs delete-log-group \
+     --log-group-name /aws/vendedlogs/claude-gateway/network-firewall \
+     --region <your-region>
+   aws logs delete-log-group \
+     --log-group-name "/aws/rds/cluster/$CLUSTER_ID/postgresql" \
+     --region <your-region>
    ```
 
-4. **Schedule the captured keys for deletion.** Seven days is the minimum pending window. AWS KMS does not charge for customer-managed keys that are scheduled for deletion; cancelling deletion during the waiting period restores charges as though the key had never been scheduled. See [AWS KMS pricing](https://aws.amazon.com/kms/pricing/).
+   Ignore `ResourceNotFoundException` for log groups that this deployment did not create.
+
+5. **Delete the Aurora final snapshot.** `RemovalPolicy.SNAPSHOT` created it during `cdk destroy`:
+
+   ```bash
+   aws rds describe-db-cluster-snapshots \
+     --snapshot-type manual \
+     --query "DBClusterSnapshots[?DBClusterIdentifier=='$CLUSTER_ID'].DBClusterSnapshotIdentifier" \
+     --output text --region <your-region> \
+     | tr '\t' '\n' | while read -r snapshot_id; do
+         [ -z "$snapshot_id" ] && continue
+         aws rds delete-db-cluster-snapshot \
+           --db-cluster-snapshot-identifier "$snapshot_id" \
+           --region <your-region>
+       done
+   ```
+
+6. **Schedule the captured keys for deletion.** Seven days is the minimum pending window. AWS KMS does not charge for customer-managed keys that are scheduled for deletion; cancelling deletion during the waiting period restores charges as though the key had never been scheduled. See [AWS KMS pricing](https://aws.amazon.com/kms/pricing/).
 
    ```bash
    jq -r '.[][1]' /tmp/claude-gateway-test-keys.json \
@@ -66,7 +120,7 @@ For a temporary validation deployment, `cdk destroy --all` is only the first ste
    rm -f /tmp/claude-gateway-test-keys.json
    ```
 
-5. **Delete every temporary customer-gateway fixture** used for VPN testing: the EC2 instance, Elastic IP, security group, SSH key pair, test VPC/subnets/route tables/internet gateway, and the local private-key file. These resources are not part of the CDK stacks and are not removed by `cdk destroy`. Also remove any temporary downloaded VPN configuration or generated key material from your workstation.
+7. **Delete every temporary customer-gateway fixture** used for VPN testing: the EC2 instance, Elastic IP, security group, SSH key pair, test VPC/subnets/route tables/internet gateway, and the local private-key file. These resources are not part of the CDK stacks and are not removed by `cdk destroy`. Also remove any temporary downloaded VPN configuration or generated key material from your workstation.
 
 ## Verify nothing is left running
 
@@ -76,11 +130,12 @@ aws cloudformation list-stacks --region <your-region> \
   --query "StackSummaries[?starts_with(StackName,'ClaudeGateway')].{Name:StackName,Status:StackStatus}"
 ```
 
-An empty result confirms all eight current stacks are gone. If any show `DELETE_FAILED`, check the stack's events in the CloudFormation console for the specific resource that failed to delete (most commonly: a security group still referenced by another resource, or a non-empty S3 bucket if you've customized this template to add one) and retry `cdk destroy` after resolving it.
+An empty result confirms all eight default stacks are gone (nine when the optional egress firewall was enabled). If any show `DELETE_FAILED`, check the stack's events in the CloudFormation console for the specific resource that failed to delete (most commonly: a security group still referenced by another resource, or a non-empty S3 bucket if you've customized this template to add one) and retry `cdk destroy` after resolving it.
 
 For an ephemeral test deployment, also verify that:
 
-- `aws logs describe-log-groups --log-group-name-prefix /aws/vendedlogs/claude-gateway` returns no test log groups.
+- `aws logs describe-log-groups --log-group-name-prefix /aws/vendedlogs/claude-gateway` returns no test log groups, and no `/aws/rds/cluster/` log group remains for the test cluster.
+- `aws rds describe-db-cluster-snapshots --snapshot-type manual --query "DBClusterSnapshots[?DBClusterIdentifier=='$CLUSTER_ID']"` returns no snapshots.
 - The captured KMS keys report `PendingDeletion` from `aws kms describe-key`.
 - No temporary customer-gateway instance, EIP, VPC, security group, or key pair remains.
 

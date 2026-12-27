@@ -16,7 +16,7 @@ If this is the first CDK deployment in this account/region, bootstrap it:
 npx cdk bootstrap aws://<your-account-id>/<your-region>
 ```
 
-## 2.2 Deploy all eight stacks
+## 2.2 Deploy all eight stacks (the default)
 
 For the default dev/test Site-to-Site VPN, pass your customer gateway's public IPv4 address, its BGP ASN, and the corporate CIDRs that will use the private path:
 
@@ -36,9 +36,60 @@ If the customer gateway device does not support BGP, add `-c staticRoutes=true`.
 
 For an existing Transit Gateway, use `-c connectivity=tgw -c transitGatewayId=tgw-0123456789abcdef0 -c onPremCidrs=...`. The TGW must already have its route tables and, if used, Direct Connect gateway association. For a landing zone that supplies its own routes and DNS, use `-c connectivity=none`; no Site-to-Site VPN, TGW attachment, security-group ingress, or connectivity NACLs are created.
 
-This builds and pushes two container images (the gateway and the admin console) on a temporary Linux x86_64 EC2 instance this deployment provisions for exactly that purpose — not locally on your machine — because the gateway's own Dockerfile downloads an x86_64-only binary; building it locally on an Apple Silicon Mac produces an image Fargate can't run at all. The build instance runs in a private subnet with no public IP and no inbound security-group rules. AWS API traffic uses the VPC endpoints; the NAT gateway carries the Claude release site and any API without an endpoint. The image-builder Lambda launches it for the build and terminates it when the build finishes, whether the build succeeds or fails; a shutdown backstop covers a Lambda timeout, and deleting the stack terminates any instance left by an interrupted build. No build instance keeps running after the deploy. The gateway image tag is derived from the gateway source hash, so changing the Dockerfile, binary pin, or gateway config changes the image URI and makes CloudFormation replace the gateway tasks on redeploy. The full deploy order is: the network stack (VPC, subnets, NAT Gateway, security groups), the keys stack (customer-managed KMS keys), the connectivity stack (Site-to-Site VPN, TGW attachment, or nothing), the database stack (Aurora Serverless v2 Postgres), the secrets stack, the build-machine stack, the gateway stack, and the admin console stack. Expect this to take 25–35 minutes — most of it Aurora cluster creation, the build machine's Docker build/push cycle, and the two ECS Express Mode services and their shared internal load balancer.
+This builds and pushes two container images (the gateway and the admin console) on a temporary Linux x86_64 EC2 instance this deployment provisions for exactly that purpose — not locally on your machine — because the gateway's own Dockerfile downloads an x86_64-only binary; building it locally on an Apple Silicon Mac produces an image Fargate can't run at all. The build instance runs in a dedicated build subnet with no public IP and no inbound security-group rules. AWS API traffic uses the VPC endpoints; the NAT gateway carries the Claude release site and any API without an endpoint. The image-builder Lambda launches it for the build and terminates it when the build finishes, whether the build succeeds or fails; a shutdown backstop covers a Lambda timeout, and deleting the stack terminates any instance left by an interrupted build. No build instance keeps running after the deploy. The gateway image tag is derived from the gateway source hash, so changing the Dockerfile, binary pin, or gateway config changes the image URI and makes CloudFormation replace the gateway tasks on redeploy. The full deploy order is: the network stack (VPC, subnets, NAT Gateway, security groups), the keys stack (customer-managed KMS keys), the connectivity stack (Site-to-Site VPN, TGW attachment, or nothing), the database stack (Aurora Serverless v2 Postgres with deletion protection, a final snapshot on removal, `platform`-CMK storage, 35-day backups, a 0.5 ACU minimum and PostgreSQL log export), the secrets stack, the build-machine stack, the gateway stack, and the admin console stack. The optional `-c egressFirewall=true` adds the egress firewall stack after those eight. Expect this to take 25–35 minutes — most of it Aurora cluster creation, the build machine's Docker build/push cycle, and the two ECS Express Mode services and their shared internal load balancer.
 
 The network stack keeps AWS API traffic inside the VPC with private-DNS interface endpoints for Bedrock runtime and control plane, Secrets Manager, STS, CloudWatch Logs and monitoring, ECR API/Docker, KMS, SSM, and ECS, plus an S3 gateway endpoint for ECR image layers and build assets. Every private subnet has the interface endpoints, so the gateway, admin console, and build machine can reach them without NAT. The AWS SDKs and CLIs need no configuration change: their normal service hostnames resolve to the endpoint ENIs. The NAT gateway remains for the Claude release site, the Okta IdP, and any AWS API without an endpoint.
+
+### Optional: filter egress with AWS Network Firewall
+
+By default the private subnets route Internet-bound traffic straight to NAT. To default-deny egress and allow only the IdP and the build machine's package/release sources, add this context value to the deploy command:
+
+```bash
+-c egressFirewall=true
+```
+
+That creates a ninth stack, `ClaudeGatewayEgressFirewallStack`. It is never created without the flag. Network Firewall is billed per endpoint-hour in each AZ and can be one of the more expensive parts of this deployment, so most dev/test deployments should leave it off. Customers who already run a different firewall appliance can leave the flag off and replace the private subnet default routes with their own appliance or Transit Gateway routes; the dedicated build subnet remains available for their own source-scoped rules. The deploying principal needs permission to create the Network Firewall service-linked role (`iam:CreateServiceLinkedRole`) and to manage CloudWatch Logs resource policies for the log group (`logs:PutResourcePolicy`, `logs:DescribeResourcePolicies`, `logs:DescribeLogGroups`).
+
+The stack uses one Network Firewall resource per AZ, each with one endpoint in a dedicated firewall subnet. One endpoint per firewall keeps the route target unambiguous without a lookup custom resource. The gateway, admin-console, and build subnets route `0.0.0.0/0` to the endpoint in their own AZ, the firewall subnets route to NAT, and the public subnets route each private subnet CIDR back to the same endpoint so return traffic is inspected by the stateful firewall. Two strict-order allowlists apply:
+
+- **IdP hosts** for the gateway and admin-console subnets: `login.microsoftonline.com`, `login.microsoft.com`, `login.windows.net`, `sts.windows.net`, and the host from `oidcIssuer` (for example `your-org.okta.com`). Add a customer IdP or proxy host with `-c egressFirewallAdditionalDomains=login.example.com,.examplecdn.com`.
+- **Build-only hosts** for the temporary build subnet: `downloads.claude.ai`, `public.ecr.aws`, `deb.debian.org`, `security.debian.org`, and `cdn.amazonlinux.com`. The Claude release site is therefore not reachable from the long-lived gateway or console tasks. If you change base images, package mirrors, or the release source, update `BUILD_EGRESS_DOMAINS` in `cdk/lib/egress-firewall-stack.ts` before enabling the firewall.
+
+AWS API traffic does not go through the firewall: interface endpoints and the S3 gateway endpoint keep it on the VPC-local path. The firewall's alert and flow logs go to `/aws/vendedlogs/claude-gateway/network-firewall`, encrypted with the `audit` KMS key and retained 400 days.
+
+**Disabling or removing the firewall is a two-step operation.** The stack is not part of the CDK app when the flag is false, so a later `cdk deploy --all` without the flag does not delete it. Do not simply omit the flag on an existing deployment: the network stack would try to restore NAT default routes while the firewall stack's routes still occupy those route tables. To turn it off:
+
+1. Destroy only the firewall stack, using the same context values as the deploy:
+   ```bash
+   npx cdk destroy ClaudeGatewayEgressFirewallStack \
+     -c oidcIssuer=https://your-org.okta.com \
+     -c oidcClientId=0oaXXXXXXXXXXXXXXXXX \
+     -c oidcClientSecret="<your Okta app's client secret>" \
+     -c connectivity=s2s-vpn \
+     -c customerGatewayIp=<the value used for deploy> \
+     -c customerGatewayAsn=65000 \
+     -c onPremCidrs=10.20.0.0/16,10.30.0.0/16 \
+     -c egressFirewall=true
+   ```
+2. Re-run the deploy command from [2.2](#22-deploy-all-eight-stacks-the-default) without `egressFirewall` (or with `-c egressFirewall=false`) to restore the NAT routes.
+
+Verify the firewall resources and routes after deploy:
+
+```bash
+for firewall in claude-gateway-egress claude-gateway-egress-2; do
+  aws network-firewall describe-firewall \
+    --firewall-name "$firewall" \
+    --query 'FirewallStatus.{Status:Status,Endpoints:SyncStates}' \
+    --region <your-region>
+done
+
+aws ec2 describe-route-tables \
+  --filters "Name=vpc-id,Values=<vpc-id>" \
+  --query 'RouteTables[].{RouteTable:RouteTableId,Routes:Routes[].[DestinationCidrBlock,GatewayId,NatGatewayId]}' \
+  --output table --region <your-region>
+```
+
+The private workload route tables should target firewall endpoint IDs (`vpce-...`), not the NAT gateway. The firewall subnet route tables should target the NAT gateway. For a data-plane check, run `curl https://example.com` from a task in a gateway private subnet: it must fail. Then complete the normal Okta/Entra device-flow sign-in to prove the IdP allowlist works. The emulator test in `cdk/test/emulator-egress-firewall.test.ts` covers the control-plane lifecycle; it does not test packet filtering.
 
 To inspect the build instance's network placement while a build is running, run:
 

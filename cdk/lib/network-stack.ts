@@ -20,8 +20,16 @@ import { Construct } from 'constructs';
  *     internal ALB and AWS APIs through the VPC endpoints below. Their
  *     routing has no internet-gateway route, so Express Mode provisions
  *     an internal ALB for the console too (PLAN 0.4).
+ *   - 2 dedicated private subnets for the temporary image builder, so the
+ *     optional egress firewall can allow the Claude release site for the
+ *     build machine only (PLAN 0.8).
  *   - 2 public subnets that exist only for the NAT Gateway. No application
  *     resource is placed in them.
+ *   - When `egressFirewall` is true, 2 dedicated firewall subnets hold the
+ *     Network Firewall endpoints. The three workload subnet pairs become
+ *     PRIVATE_ISOLATED and the optional EgressFirewallStack routes their
+ *     default traffic through those endpoints; when false, no firewall
+ *     subnet exists and the workload subnets use NAT directly.
  *   - A managed NAT Gateway (one, in the first public subnet) for the
  *     private subnets' egress. The original manual deployment this repo is
  *     based on used a self-managed NAT EC2 instance to cut cost; this public
@@ -37,16 +45,43 @@ import { Construct } from 'constructs';
  *     service hostnames resolve to the endpoint ENIs without application
  *     changes (PLAN 0.7).
  */
+export interface NetworkStackProps extends cdk.StackProps {
+  /**
+   * Route private subnet egress through the optional AWS Network Firewall
+   * instead of directly through NAT (PLAN 0.8).
+   *
+   * When true, the gateway, admin-console and build subnets are created
+   * without a default NAT route, and a dedicated firewall subnet pair with
+   * NAT egress is created for the Network Firewall endpoints. The optional
+   * `EgressFirewallStack` owns the routes from the private subnets to those
+   * endpoints, so the network stack must not create a competing 0.0.0.0/0
+   * route for the same route tables.
+   *
+   * When false (the default), every private subnet keeps its normal NAT
+   * egress and no firewall subnet is created.
+   */
+  readonly egressFirewall?: boolean;
+}
+
 export class NetworkStack extends cdk.Stack {
   public readonly vpc: ec2.Vpc;
+  public readonly publicSubnets: ec2.ISubnet[];
   public readonly privateSubnets: ec2.ISubnet[];
   public readonly adminConsoleSubnets: ec2.ISubnet[];
+  public readonly buildSubnets: ec2.ISubnet[];
+  /** Empty unless `egressFirewall` is true. */
+  public readonly firewallSubnets: ec2.ISubnet[];
   public readonly gatewayTaskSecurityGroup: ec2.SecurityGroup;
   public readonly adminConsoleSecurityGroup: ec2.SecurityGroup;
   public readonly databaseSecurityGroup: ec2.SecurityGroup;
 
-  constructor(scope: Construct, id: string, props: cdk.StackProps) {
+  constructor(scope: Construct, id: string, props: NetworkStackProps = {}) {
     super(scope, id, props);
+
+    const egressFirewall = props.egressFirewall ?? false;
+    const privateSubnetType = egressFirewall
+      ? ec2.SubnetType.PRIVATE_ISOLATED
+      : ec2.SubnetType.PRIVATE_WITH_EGRESS;
 
     this.vpc = new ec2.Vpc(this, 'Vpc', {
       maxAzs: 2,
@@ -59,27 +94,55 @@ export class NetworkStack extends cdk.Stack {
         },
         {
           name: 'private',
-          subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
+          subnetType: privateSubnetType,
           cidrMask: 24,
         },
         {
           name: 'admin-console',
-          subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
+          subnetType: privateSubnetType,
           cidrMask: 24,
         },
+        {
+          // The temporary image builder has its own subnet pair so the
+          // optional egress firewall can allow the Claude release site for
+          // the build machine only, without also allowing it for the
+          // long-lived gateway and admin-console tasks (PLAN 0.8).
+          name: 'build',
+          subnetType: privateSubnetType,
+          cidrMask: 24,
+        },
+        ...(egressFirewall
+          ? [
+              {
+                // Network Firewall endpoints must live in dedicated
+                // subnets, one per AZ. These subnets route to NAT; the
+                // private subnets route to the firewall endpoints.
+                name: 'firewall',
+                subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
+                cidrMask: 28,
+              },
+            ]
+          : []),
       ],
     });
 
     // Select by subnet-group name, not `vpc.privateSubnets`: the latter
     // returns every PRIVATE_WITH_EGRESS subnet, which now includes the
-    // admin console pair. Keeping these two lists separate is what lets the
-    // gateway, database, and private-connectivity routing stay on their own subnets.
+    // admin console, build and (when enabled) firewall pairs. Keeping the
+    // lists separate is what lets each workload's routing stay independent.
+    this.publicSubnets = this.vpc.publicSubnets;
     this.privateSubnets = this.vpc.selectSubnets({
       subnetGroupName: 'private',
     }).subnets;
     this.adminConsoleSubnets = this.vpc.selectSubnets({
       subnetGroupName: 'admin-console',
     }).subnets;
+    this.buildSubnets = this.vpc.selectSubnets({
+      subnetGroupName: 'build',
+    }).subnets;
+    this.firewallSubnets = egressFirewall
+      ? this.vpc.selectSubnets({ subnetGroupName: 'firewall' }).subnets
+      : [];
 
     // --- Security groups ---
 
@@ -128,7 +191,11 @@ export class NetworkStack extends cdk.Stack {
     );
 
     const endpointSubnets = {
-      subnets: [...this.privateSubnets, ...this.adminConsoleSubnets],
+      subnets: [
+        ...this.privateSubnets,
+        ...this.adminConsoleSubnets,
+        ...this.buildSubnets,
+      ],
     };
 
     const interfaceEndpoints: Array<[string, ec2.IInterfaceVpcEndpointService]> = [
@@ -156,14 +223,15 @@ export class NetworkStack extends cdk.Stack {
 
     // S3 uses a gateway endpoint (no hourly charge), not an interface
     // endpoint. It carries ECR image-layer downloads and the build
-    // machine's source-asset copies, so it is routed from both private
-    // subnet pairs. The NAT gateway still handles the Claude release
-    // site, the IdP, and any AWS API without an endpoint here.
+    // machine's source-asset copies, so it is routed from all three
+    // private subnet pairs. The NAT gateway still handles the Claude
+    // release site, the IdP, and any AWS API without an endpoint here.
     this.vpc.addGatewayEndpoint('S3Endpoint', {
       service: ec2.GatewayVpcEndpointAwsService.S3,
       subnets: [
         { subnets: this.privateSubnets },
         { subnets: this.adminConsoleSubnets },
+        { subnets: this.buildSubnets },
       ],
     });
   }

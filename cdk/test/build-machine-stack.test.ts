@@ -13,7 +13,7 @@ describe('BuildMachineStack', () => {
   const stack = new BuildMachineStack(app, 'BuildMachine', {
     env: TEST_ENV,
     vpc: fixture.vpc,
-    privateSubnets: fixture.vpc.privateSubnets,
+    buildSubnets: fixture.vpc.privateSubnets,
   });
   const template = Template.fromStack(stack);
 
