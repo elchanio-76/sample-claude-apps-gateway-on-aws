@@ -40,6 +40,12 @@ This builds and pushes two container images (the gateway and the admin console) 
 
 The network stack keeps AWS API traffic inside the VPC with private-DNS interface endpoints for Bedrock runtime and control plane, Secrets Manager, STS, CloudWatch Logs and monitoring, ECR API/Docker, KMS, SSM, and ECS, plus an S3 gateway endpoint for ECR image layers and build assets. Every private subnet has the interface endpoints, so the gateway, admin console, and build machine can reach them without NAT. The AWS SDKs and CLIs need no configuration change: their normal service hostnames resolve to the endpoint ENIs. The NAT gateway remains for the Claude release site, the Okta IdP, and any AWS API without an endpoint.
 
+### Optional: gateway capacity for 250–300 users
+The default deployment runs one gateway task and lets Express Mode burst to a second when average CPU exceeds 60%. For the 250–300 user target, add this context value to the deploy command:
+```bash
+-c gatewayHighAvailability=true
+```
+This keeps two gateway tasks running across the two private subnets (one per AZ) and allows up to four under load. It doubles the always-on gateway Fargate cost, so leave it off for dev/test and reference evaluations. Both profiles use `/readyz` as the Express health check, so store readiness is part of task health. Verify task count, AZ placement, and one-task-stop behavior after deployment in [03-verify.md](03-verify.md).
 ### Optional: filter egress with AWS Network Firewall
 
 By default the private subnets route Internet-bound traffic straight to NAT. To default-deny egress and allow only the IdP and the build machine's package/release sources, add this context value to the deploy command:

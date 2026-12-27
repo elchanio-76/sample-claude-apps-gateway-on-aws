@@ -11,7 +11,7 @@ curl -s https://<your-gateway-endpoint>/healthz
 curl -s https://<your-gateway-endpoint>/readyz
 ```
 
-Expect `{"status":"ok"}` or similar from both endpoints. `/healthz` is liveness; `/readyz` also checks the PostgreSQL store. If either fails, check the gateway's CloudWatch Logs group (`ClaudeGatewayStack-GatewayLogGroup...` in the console, or `aws logs tail /aws/ecs/... --follow`) for the boot sequence — a healthy boot logs config load, database migrations, then `claude gateway listening on http://0.0.0.0:8080`.
+Expect `{"status":"ok"}` or similar from both endpoints. `/healthz` is liveness; `/readyz` also checks the PostgreSQL store. ECS Express uses `/readyz` as its task health check in both capacity profiles, so a store outage can make the only task in a default deployment unhealthy. If either fails, check the gateway's CloudWatch Logs group (`ClaudeGatewayStack-GatewayLogGroup...` in the console, or `aws logs tail /aws/ecs/... --follow`) for the boot sequence — a healthy boot logs config load, database migrations, then `claude gateway listening on http://0.0.0.0:8080`.
 
 ## 3.2 Admin console sign-in
 
@@ -129,3 +129,43 @@ aws rds describe-db-clusters \
 Expect `DeletionProtection: true`, the `platform` KMS key ARN, `BackupRetention: 35`, `MinCapacity: 0.5`, `MaxCapacity: 4`, and `postgresql` in `LogExports`. The scaling configuration must not contain `SecondsUntilAutoPause`; PLAN 0.9 keeps a 0.5 ACU floor so the cluster never pauses. Also confirm the cluster's `StorageEncrypted` is `true` and its final-snapshot policy is exercised only during teardown.
 
 The gateway retention settings live in `gateway/gateway.yaml`: `admin.audit_retention_days: 400`, `spend_retention_months: 13`, `identity_retention_days: 90`, and `enforcement.fail_closed_on_error: false` (fail open per Q8).
+
+## 3.9 Gateway capacity (only with `-c gatewayHighAvailability=true`)
+This infrastructure check does not require an IdP. The HA profile runs two gateway tasks at rest and allows four under load. The default profile remains one task with CPU burst to two. Find the service and its tasks:
+```bash
+SERVICE_ARN=$(aws cloudformation describe-stacks \
+  --stack-name ClaudeGatewayStack \
+  --query "Stacks[0].Outputs[?OutputKey=='GatewayServiceArn'].OutputValue" \
+  --output text --region <your-region>)
+SERVICE_NAME=${SERVICE_ARN##*/}
+aws ecs describe-services \
+  --services "$SERVICE_ARN" \
+  --query 'services[0].{Desired:desiredCount,Running:runningCount,Pending:pendingCount,Status:status}' \
+  --region <your-region>
+CLUSTER=$(aws ecs describe-services \
+  --services "$SERVICE_ARN" \
+  --query 'services[0].clusterArn' --output text --region <your-region>)
+TASK_ARNS=$(aws ecs list-tasks \
+  --cluster "$CLUSTER" --service-name "$SERVICE_NAME" \
+  --query 'taskArns[]' --output text --region <your-region>)
+aws ecs describe-tasks \
+  --cluster "$CLUSTER" --tasks $TASK_ARNS \
+  --query 'tasks[].{Task:taskArn,AZ:availabilityZone,Status:lastStatus,Health:healthStatus}' \
+  --region <your-region>
+```
+Expect `Desired` and `Running` to be 2, with two tasks in different Availability Zones. The emulator test in `cdk/test/emulator-gateway-capacity.test.ts` covers the control-plane profile only; it cannot verify task placement or target health.
+For a no-auth failover proxy, run a continuous readiness loop from the private network:
+```bash
+while true; do
+  curl -sS -o /dev/null -w '%{http_code}\n' https://<your-gateway-endpoint>/readyz
+  sleep 1
+done
+```
+While the loop runs, stop one task:
+```bash
+aws ecs stop-task \
+  --cluster "$CLUSTER" --task <one task ARN> \
+  --reason "PLAN 0.10 failover test" --region <your-region>
+```
+Expect no non-200 responses, and expect ECS to replace the task until two are running again. The connected-CLI equivalent requires working Okta/Entra authentication and remains deferred until an IdP is available.
+The approximately 100-session streaming load test also requires CLI authentication. Run it only in a non-production copy with `load_test_mode` enabled, never on a live gateway, and confirm CPU stays below the 60% scale target.

@@ -112,6 +112,10 @@ if (!['s2s-vpn', 'tgw', 'none'].includes(connectivity)) {
 const onPremCidrs = contextList('onPremCidrs');
 const staticRoutes = contextBoolean('staticRoutes', false);
 const resolverInbound = contextBoolean('resolverInbound', false);
+// Gateway capacity is opt-in. The default keeps one task at rest and
+// bursts to two; gatewayHighAvailability=true keeps two tasks across the
+// two AZs and bursts to four for the 250-300 user target.
+const gatewayHighAvailability = contextBoolean('gatewayHighAvailability', false);
 const customerGatewayAsnRaw = app.node.tryGetContext('customerGatewayAsn');
 const customerGatewayAsn = customerGatewayAsnRaw === undefined
   ? undefined
@@ -206,6 +210,7 @@ const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {
     ? [connectivityStack.onPremIngressSecurityGroup]
     : [],
   onPremCidrs: connectivityStack.onPremCidrs,
+  highAvailability: gatewayHighAvailability,
 });
 
 // The console is private, on its own subnet pair: Express Mode marks its

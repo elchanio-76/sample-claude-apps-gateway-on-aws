@@ -1,6 +1,6 @@
 # Implementation plan: regulated-FS deployment of the Claude apps gateway
 
-Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 done (customer-gateway tunnels, failover, on-premises reachability, and alarms live-verified; device-flow sign-in deferred); 0.7 implemented (endpoint assertions and synth pass; live NAT/DNS verification pending); 0.8 implemented (optional, off by default; AWS Emulator control-plane test passes; live AWS data-plane verification pending); 0.9 implemented (assertion tests, type check and synth/cdk-nag pass; live RDS verification deferred).**
+Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 done (customer-gateway tunnels, failover, on-premises reachability, and alarms live-verified; device-flow sign-in deferred); 0.7 implemented (endpoint assertions and synth pass; live NAT/DNS verification pending); 0.8 implemented (optional, off by default; AWS Emulator control-plane test passes; live AWS data-plane verification pending); 0.9 implemented (assertion tests, type check and synth/cdk-nag pass; live RDS verification deferred); 0.10 implemented (optional HA profile; emulator control-plane test passes; live AZ/CLI/load verification deferred).**
 
 ## Target and constraints
 
@@ -164,7 +164,8 @@ Developer identity comes from Entra at the application layer (gateway OIDC). Wit
 - **Verify:** assertion tests check these settings. `aws rds describe-db-clusters` shows `DeletionProtection: true` and the KMS key ARN.
 
 **0.10 Size the gateway for 250–300 users.**
-- **Change:** minimum 2 tasks and maximum 4, spread across both AZs.
+- **Status:** implemented as an opt-in profile. The default stays at min 1/max 2; `-c gatewayHighAvailability=true` sets min 2/max 4 across the two private subnets. Both profiles use `/readyz`. Offline Jest (66 tests), `npx tsc --noEmit`, and synth/cdk-nag pass for both profiles; the emulator test covers the Express control-plane lifecycle. Live task-AZ placement, one-task-stop, connected-CLI and load checks are deferred until an IdP is available.
+- **Change:** add optional `gatewayHighAvailability` context (default false) with minimum 2 tasks and maximum 4, spread by ECS across both private subnets/AZs.
 - **Change:** health check on `/readyz` instead of `/healthz`; `/readyz` also checks the store.
 - **Verify:** two running tasks in different AZs. Stopping one task causes no failed requests for a connected CLI.
 - **Load test:** run in a **non-production** copy (the docs say never to enable `load_test_mode` on a live gateway) with about 100 concurrent streaming sessions. Check CPU stays below the 60% scale target.

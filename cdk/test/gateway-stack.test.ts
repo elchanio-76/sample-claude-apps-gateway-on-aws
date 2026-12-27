@@ -9,29 +9,35 @@ import {
 } from './helpers';
 
 describe('GatewayStack', () => {
-  const app = createTestApp();
-  const fixture = new FixtureStack(app, 'Fixture');
-  const stack = new GatewayStack(app, 'Gateway', {
-    env: TEST_ENV,
-    vpc: fixture.vpc,
-    gatewayTaskSecurityGroup: fixture.gatewayTaskSecurityGroup,
-    privateSubnets: fixture.vpc.privateSubnets,
-    oidcIssuer: 'https://example.okta.com',
-    oidcClientId: 'test-client-id',
-    adminOktaGroupName: 'claude-gateway-admins',
-    secrets: fixture.secrets,
-    gatewayImageUri:
-      '123456789012.dkr.ecr.us-east-2.amazonaws.com/gateway:test',
-    onPremCidrs: ['10.20.0.0/16'],
-  });
-  const template = Template.fromStack(stack);
+  function synthesize(highAvailability?: boolean): Template {
+    const app = createTestApp();
+    const fixture = new FixtureStack(app, 'Fixture');
+    const stack = new GatewayStack(app, 'Gateway', {
+      env: TEST_ENV,
+      vpc: fixture.vpc,
+      gatewayTaskSecurityGroup: fixture.gatewayTaskSecurityGroup,
+      privateSubnets: fixture.vpc.privateSubnets,
+      oidcIssuer: 'https://example.okta.com',
+      oidcClientId: 'test-client-id',
+      adminOktaGroupName: 'claude-gateway-admins',
+      secrets: fixture.secrets,
+      gatewayImageUri:
+        '123456789012.dkr.ecr.us-east-2.amazonaws.com/gateway:test',
+      onPremCidrs: ['10.20.0.0/16'],
+      highAvailability,
+    });
+    return Template.fromStack(stack);
+  }
+
+  const template = synthesize();
+  const haTemplate = synthesize(true);
 
   test('runs one Express Mode service on the private subnets', () => {
     template.resourceCountIs('AWS::ECS::ExpressGatewayService', 1);
     template.hasResourceProperties('AWS::ECS::ExpressGatewayService', {
       Cpu: '1024',
       Memory: '2048',
-      HealthCheckPath: '/healthz',
+      HealthCheckPath: '/readyz',
       NetworkConfiguration: {
         Subnets: Match.arrayEquals([Match.anyValue(), Match.anyValue()]),
         SecurityGroups: Match.arrayEquals([Match.anyValue()]),
@@ -39,11 +45,26 @@ describe('GatewayStack', () => {
     });
   });
 
-  test('scales between one and two tasks on CPU', () => {
+  test('bursts from one to two tasks on CPU by default', () => {
     template.hasResourceProperties('AWS::ECS::ExpressGatewayService', {
       ScalingTarget: {
         MinTaskCount: 1,
         MaxTaskCount: 2,
+        AutoScalingMetric: 'AVERAGE_CPU',
+        AutoScalingTargetValue: 60,
+      },
+    });
+  });
+
+  test('runs two to four tasks across both private subnets in HA mode', () => {
+    haTemplate.hasResourceProperties('AWS::ECS::ExpressGatewayService', {
+      HealthCheckPath: '/readyz',
+      NetworkConfiguration: {
+        Subnets: Match.arrayEquals([Match.anyValue(), Match.anyValue()]),
+      },
+      ScalingTarget: {
+        MinTaskCount: 2,
+        MaxTaskCount: 4,
         AutoScalingMetric: 'AVERAGE_CPU',
         AutoScalingTargetValue: 60,
       },

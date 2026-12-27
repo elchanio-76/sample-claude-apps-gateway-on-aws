@@ -11,6 +11,38 @@ import * as path from 'path';
 import { GatewaySecrets } from './secrets-stack';
 import { GATEWAY_LOG_GROUP_NAME } from './log-group-names';
 
+// Express Mode's load balancer probes this path on every task. /readyz is
+// store-aware, so a task that cannot reach PostgreSQL is removed from
+// service instead of accepting requests it cannot serve.
+export const GATEWAY_HEALTH_CHECK_PATH = '/readyz';
+
+export interface GatewayScalingProfile {
+  readonly minTaskCount: number;
+  readonly maxTaskCount: number;
+  readonly autoScalingMetric: 'AVERAGE_CPU';
+  readonly autoScalingTargetValue: number;
+}
+
+// Default reference/dev profile: one task at rest, with one burst task
+// available when average CPU exceeds the target. Keeps the always-on
+// gateway cost to a single task.
+export const GATEWAY_DEFAULT_SCALING: GatewayScalingProfile = {
+  minTaskCount: 1,
+  maxTaskCount: 2,
+  autoScalingMetric: 'AVERAGE_CPU',
+  autoScalingTargetValue: 60,
+};
+
+// Opt-in profile for the 250-300 user target. Two tasks at rest are spread
+// by ECS across the two gateway private subnets (one per AZ), and the
+// service can burst to four during peak load.
+export const GATEWAY_HA_SCALING: GatewayScalingProfile = {
+  minTaskCount: 2,
+  maxTaskCount: 4,
+  autoScalingMetric: 'AVERAGE_CPU',
+  autoScalingTargetValue: 60,
+};
+
 export interface GatewayStackProps extends cdk.StackProps {
   readonly vpc: ec2.Vpc;
   readonly gatewayTaskSecurityGroup: ec2.SecurityGroup;
@@ -29,6 +61,9 @@ export interface GatewayStackProps extends cdk.StackProps {
   // On-premises sources that must reach the shared internal ALB. Used to
   // add explicit rules to the Express-managed ALB security group.
   readonly onPremCidrs?: string[];
+  // Opt-in 250-300 user capacity. Defaults to false so the reference
+  // deployment keeps one task at rest and only bursts to a second.
+  readonly highAvailability?: boolean;
 }
 
 /**
@@ -146,6 +181,10 @@ export class GatewayStack extends cdk.Stack {
     const serviceName = `${cdk.Stack.of(this).stackName.toLowerCase()}-gateway`;
     this.taskDefinitionFamily = `default-${serviceName}`;
 
+    const scaling = props.highAvailability
+      ? GATEWAY_HA_SCALING
+      : GATEWAY_DEFAULT_SCALING;
+
     const service = new ecs.CfnExpressGatewayService(this, 'GatewayService', {
       serviceName,
       executionRoleArn: executionRole.roleArn,
@@ -153,7 +192,10 @@ export class GatewayStack extends cdk.Stack {
       infrastructureRoleArn: infrastructureRole.roleArn,
       cpu: '1024',
       memory: '2048',
-      healthCheckPath: '/healthz',
+      // Store-aware readiness, not just process liveness. This means a
+      // database outage also affects task health; the trade-off and the
+      // failover verification steps are documented in docs/03-verify.md.
+      healthCheckPath: GATEWAY_HEALTH_CHECK_PATH,
       networkConfiguration: {
         subnets: props.privateSubnets.map((s) => s.subnetId),
         securityGroups: [
@@ -163,12 +205,7 @@ export class GatewayStack extends cdk.Stack {
           ),
         ],
       },
-      scalingTarget: {
-        minTaskCount: 1,
-        maxTaskCount: 2,
-        autoScalingMetric: 'AVERAGE_CPU',
-        autoScalingTargetValue: 60,
-      },
+      scalingTarget: scaling,
       primaryContainer: {
         image: props.gatewayImageUri,
         containerPort: 8080,
