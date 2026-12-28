@@ -189,25 +189,13 @@ export function applyComplianceSuppressions(stacks: ComplianceStacks): void {
     // tracked in TASKLOG G13.
   ]);
 
-  acknowledge(stacks.gateway, [
-    ...iamBaseline,
-    ...lambdaBaseline,
-    {
-      id: 'NIST.800.53.R5::NIST.800.53.R5-CloudWatchLogGroupEncrypted',
-      reason:
-        'PLAN 0.12 encrypts the gateway log group with the audit CMK and keeps it 400 days.',
-    },
-  ]);
+  // PLAN 0.12 removed the gateway and console
+  // CloudWatchLogGroupEncrypted acknowledgments: both log groups now use
+  // the audit CMK, and every Lambda log group in these stacks is created
+  // with that key and an explicit retention period.
+  acknowledge(stacks.gateway, [...iamBaseline, ...lambdaBaseline]);
 
-  acknowledge(stacks.adminConsole, [
-    ...iamBaseline,
-    ...lambdaBaseline,
-    {
-      id: 'NIST.800.53.R5::NIST.800.53.R5-CloudWatchLogGroupEncrypted',
-      reason:
-        'PLAN 0.12 encrypts the console log group with the audit CMK and keeps it 400 days.',
-    },
-  ]);
+  acknowledge(stacks.adminConsole, [...iamBaseline, ...lambdaBaseline]);
 
   // PLAN 0.6 replaces the Client VPN with the ConnectivityStack. Its
   // deploy-time tunnel-telemetry helper is CDK-managed, while the two PSK

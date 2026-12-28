@@ -6,7 +6,9 @@ import { KeysStack } from '../lib/keys-stack';
 import {
   ADMIN_CONSOLE_LOG_GROUP_NAME,
   GATEWAY_LOG_GROUP_NAME,
+  LAMBDA_LOG_GROUP_NAME_LIST,
   NETWORK_FIREWALL_LOG_GROUP_NAME,
+  RDS_POSTGRES_LOG_GROUP_PATTERN,
   S2S_VPN_TUNNEL_LOG_GROUP_NAME,
 } from '../lib/log-group-names';
 import { DatabaseStack } from '../lib/database-stack';
@@ -141,15 +143,18 @@ const network = new NetworkStack(app, 'ClaudeGatewayNetworkStack', {
 });
 
 // Customer-managed keys are created before the services that will use them.
-// 0.9 attaches the platform key to Aurora storage. Later steps attach it to
-// Secrets Manager and ECR, and attach the audit key to log groups and
-// CloudTrail and the prompt-data key to Bedrock invocation logging. The
-// audit key's CloudWatch Logs grant is scoped to the stable log group names
-// in log-group-names.ts; C6 adds the OTEL log group to this list.
+// 0.9 attaches the platform key to Aurora storage, and 0.12 attaches the
+// audit key to the gateway, console, Lambda and RDS PostgreSQL log groups.
+// Later steps attach it to CloudTrail and the prompt-data key to Bedrock
+// invocation logging. The audit key's CloudWatch Logs grant is scoped to
+// the stable log group names in log-group-names.ts; C6 adds the OTEL log
+// group to this list. The RDS PostgreSQL export group is the one exception
+// to exact names because RDS generates its cluster-identifier suffix.
 const auditLogGroupNames = [
   GATEWAY_LOG_GROUP_NAME,
   ADMIN_CONSOLE_LOG_GROUP_NAME,
   S2S_VPN_TUNNEL_LOG_GROUP_NAME,
+  ...LAMBDA_LOG_GROUP_NAME_LIST,
 ];
 if (egressFirewall) {
   auditLogGroupNames.push(NETWORK_FIREWALL_LOG_GROUP_NAME);
@@ -158,6 +163,7 @@ if (egressFirewall) {
 const keys = new KeysStack(app, 'ClaudeGatewayKeysStack', {
   env,
   auditLogGroupNames,
+  auditLogGroupNamePatterns: [RDS_POSTGRES_LOG_GROUP_PATTERN],
 });
 
 const connectivityStack = new ConnectivityStack(app, 'ClaudeGatewayConnectivityStack', {
@@ -182,6 +188,7 @@ const database = new DatabaseStack(app, 'ClaudeGatewayDatabaseStack', {
   databaseSecurityGroup: network.databaseSecurityGroup,
   privateSubnets: network.privateSubnets,
   platformKey: keys.platformKey,
+  auditKey: keys.auditKey,
 });
 
 const secrets = new SecretsStack(app, 'ClaudeGatewaySecretsStack', {
@@ -200,6 +207,7 @@ const buildMachine = new BuildMachineStack(app, 'ClaudeGatewayBuildMachineStack'
   env,
   vpc: network.vpc,
   buildSubnets: network.buildSubnets,
+  auditKey: keys.auditKey,
 });
 
 const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {
@@ -211,6 +219,7 @@ const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {
   oidcClientId,
   adminOktaGroupName,
   secrets: secrets.gatewaySecrets,
+  auditKey: keys.auditKey,
   gatewayImageUri: buildMachine.gatewayImageUri,
   additionalSecurityGroups: connectivityStack.onPremIngressSecurityGroup
     ? [connectivityStack.onPremIngressSecurityGroup]
@@ -233,6 +242,7 @@ const adminConsole = new AdminConsoleStack(app, 'ClaudeGatewayAdminConsoleStack'
   gatewayExecutionRoleArn: gateway.executionRoleArn,
   gatewayTaskDefinitionFamily: gateway.taskDefinitionFamily,
   sessionSecret: secrets.consoleSessionSecret,
+  auditKey: keys.auditKey,
   adminConsoleImageUri: buildMachine.adminConsoleImageUri,
   additionalSecurityGroups: connectivityStack.onPremIngressSecurityGroup
     ? [connectivityStack.onPremIngressSecurityGroup]

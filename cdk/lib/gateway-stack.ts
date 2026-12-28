@@ -2,6 +2,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as nodejsLambda from 'aws-cdk-lib/aws-lambda-nodejs';
@@ -9,7 +10,10 @@ import * as customResources from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import * as path from 'path';
 import { GatewaySecrets } from './secrets-stack';
-import { GATEWAY_LOG_GROUP_NAME } from './log-group-names';
+import {
+  GATEWAY_LOG_GROUP_NAME,
+  LAMBDA_LOG_GROUP_NAMES,
+} from './log-group-names';
 
 // Express Mode's load balancer probes this path on every task. /readyz is
 // store-aware, so a task that cannot reach PostgreSQL is removed from
@@ -51,6 +55,9 @@ export interface GatewayStackProps extends cdk.StackProps {
   readonly oidcClientId: string;
   readonly adminOktaGroupName: string;
   readonly secrets: GatewaySecrets;
+  // PLAN 0.12: customer-managed key for the gateway audit log group and
+  // the URL-fixer Lambda log groups.
+  readonly auditKey: kms.IKey;
   // Built by BuildMachineStack on a real Linux x86_64 EC2 instance, not
   // locally via DockerImageAsset -- see build-machine-stack.ts for why
   // this is required, not optional, for this particular Dockerfile.
@@ -154,9 +161,41 @@ export class GatewayStack extends cdk.Stack {
       // so Logs Insights queries and alarms do not depend on random
       // CloudFormation suffixes.
       logGroupName: GATEWAY_LOG_GROUP_NAME,
-      retention: logs.RetentionDays.TWO_WEEKS,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      // This group holds the gateway's audit events, so it gets the
+      // audit-retention period and the audit key (PLAN 0.12).
+      encryptionKey: props.auditKey,
+      retention: logs.RetentionDays.THIRTEEN_MONTHS, // 400 days
+      // Retain the audit log on stack deletion or replacement, but delete
+      // it if the initial stack creation rolls back so a retry does not
+      // collide with this stable name. Same policy as the VPN and
+      // firewall audit log groups.
+      removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
     });
+
+    // Lambda's auto-created log groups have infinite retention and no KMS
+    // key, and CDK cannot change those properties. Give the URL fixer and
+    // its provider framework explicit groups with 90-day retention and
+    // the audit key (PLAN 0.12).
+    const urlFixerLogGroup = new logs.LogGroup(
+      this,
+      'GatewayUrlFixerLogGroup',
+      {
+        logGroupName: LAMBDA_LOG_GROUP_NAMES.gatewayUrlFixer,
+        encryptionKey: props.auditKey,
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+      },
+    );
+    const urlFixerProviderLogGroup = new logs.LogGroup(
+      this,
+      'GatewayUrlFixerProviderLogGroup',
+      {
+        logGroupName: LAMBDA_LOG_GROUP_NAMES.gatewayUrlFixerProvider,
+        encryptionKey: props.auditKey,
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+      },
+    );
 
     // Express Mode's generated ingress hostname is unpredictable and known
     // only after the service is created -- it bears no relation to
@@ -305,6 +344,7 @@ export class GatewayStack extends cdk.Stack {
       handler: 'handler',
       role: urlFixerRole,
       timeout: cdk.Duration.seconds(60),
+      logGroup: urlFixerLogGroup,
       bundling: {
         // Bundle a real, current @aws-sdk/client-ecs from this project's
         // own node_modules rather than relying on the Lambda Node.js
@@ -320,6 +360,7 @@ export class GatewayStack extends cdk.Stack {
 
     const urlFixerProvider = new customResources.Provider(this, 'GatewayUrlFixerProvider', {
       onEventHandler: urlFixerFunction,
+      logGroup: urlFixerProviderLogGroup,
     });
 
     new cdk.CustomResource(this, 'GatewayUrlFixer', {

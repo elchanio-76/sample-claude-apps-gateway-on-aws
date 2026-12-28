@@ -1,12 +1,15 @@
 import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as kms from 'aws-cdk-lib/aws-kms';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as s3assets from 'aws-cdk-lib/aws-s3-assets';
 import * as customResources from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import * as path from 'path';
+import { LAMBDA_LOG_GROUP_NAMES } from './log-group-names';
 
 export interface BuildMachineStackProps extends cdk.StackProps {
   readonly vpc: ec2.Vpc;
@@ -16,6 +19,9 @@ export interface BuildMachineStackProps extends cdk.StackProps {
    * release site for the build machine only (PLAN 0.8).
    */
   readonly buildSubnets: ec2.ISubnet[];
+  // PLAN 0.12: customer-managed key for the image-builder Lambda log
+  // groups.
+  readonly auditKey: kms.IKey;
 }
 
 /**
@@ -128,6 +134,26 @@ export class BuildMachineStack extends cdk.Stack {
     // separate from the gateway tasks for egress filtering (PLAN 0.8).
     const buildSubnet = props.buildSubnets[0];
 
+    // Lambda's auto-created log groups have infinite retention and no KMS
+    // key. Give the image builder and its provider framework explicit
+    // groups with 90-day retention and the audit key (PLAN 0.12).
+    const builderLogGroup = new logs.LogGroup(this, 'ImageBuilderLogGroup', {
+      logGroupName: LAMBDA_LOG_GROUP_NAMES.imageBuilder,
+      encryptionKey: props.auditKey,
+      retention: logs.RetentionDays.THREE_MONTHS,
+      removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+    });
+    const builderProviderLogGroup = new logs.LogGroup(
+      this,
+      'ImageBuilderProviderLogGroup',
+      {
+        logGroupName: LAMBDA_LOG_GROUP_NAMES.imageBuilderProvider,
+        encryptionKey: props.auditKey,
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+      },
+    );
+
     // Custom Resource: launches the temporary instance, waits for it to
     // register with SSM, then runs the actual build/push via
     // ssm:SendCommand (not SSH -- there is no key pair on this instance),
@@ -142,6 +168,7 @@ export class BuildMachineStack extends cdk.Stack {
       runtime: lambda.Runtime.NODEJS_26_X,
       handler: 'index.handler',
       timeout: cdk.Duration.minutes(14),
+      logGroup: builderLogGroup,
       code: lambda.Code.fromInline(`
         const {
           EC2Client, RunInstancesCommand, TerminateInstancesCommand,
@@ -369,6 +396,7 @@ export class BuildMachineStack extends cdk.Stack {
 
     const builderProvider = new customResources.Provider(this, 'ImageBuilderProvider', {
       onEventHandler: builderFunction,
+      logGroup: builderProviderLogGroup,
     });
 
     const builder = new cdk.CustomResource(this, 'ImageBuilder', {

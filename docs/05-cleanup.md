@@ -36,13 +36,13 @@ This deletes, in reverse dependency order: the optional egress firewall stack (N
 - **ECR repositories and their images.** `DockerImageAsset` creates a shared CDK bootstrap ECR repository (`cdk-hnb659fds-container-assets-<account>-<region>`) that isn't tied to these stacks' lifecycle — it may be used by other CDK apps in the same account/region too. It is not deleted by `cdk destroy`. If you want to remove the images from this deployment, either delete the specific image tags manually or leave it — a [lifecycle policy](https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html) to expire untagged/old images automatically is a reasonable alternative to manual cleanup if you deploy this repeatedly.
 - **The customer-managed KMS keys.** `ClaudeGatewayKeysStack` uses `RemovalPolicy.RETAIN`, so the `platform`, `audit` and `prompt-data` keys survive `cdk destroy` and remain enabled and billable. That is deliberate for a long-lived environment: the keys are encryption boundaries, and losing one makes every encrypted log, secret and database snapshot unreadable. Only a disposable test deployment should schedule them for deletion; see [Ephemeral test teardown](#ephemeral-test-teardown-required).
 - **The Aurora final snapshot.** `ClaudeGatewayDatabaseStack` uses `RemovalPolicy.SNAPSHOT`, so deleting the cluster creates a final snapshot encrypted with the `platform` key. Keep it for a long-lived environment; delete it for an ephemeral test deployment. The cluster also has `deletionProtection: true`, which must be disabled before `cdk destroy` can succeed.
-- **CloudWatch Logs data.** The gateway and admin-console log groups are deleted with their stacks (they currently use `RemovalPolicy.DESTROY`). The Site-to-Site VPN tunnel log group and the optional Network Firewall log group use `RemovalPolicy.RETAIN` and remain after teardown so the audit record is not lost; delete them explicitly for an ephemeral test deployment, or if your retention policy allows. RDS-created PostgreSQL export log groups under `/aws/rds/cluster/` are not managed by this CDK app; delete them explicitly for an ephemeral test deployment.
+- **CloudWatch Logs data.** The gateway, admin-console, Lambda, Site-to-Site VPN tunnel and optional Network Firewall log groups use a retained removal policy and remain after teardown so the audit record is not lost; delete them explicitly for an ephemeral test deployment, or if your retention policy allows. The RDS-created PostgreSQL export log group under `/aws/rds/cluster/` also remains; delete it explicitly for an ephemeral test deployment. Retained removal still deletes a stable-named group if the initial stack creation rolls back, so a failed first deploy does not block a retry.
 - **The pre-created Okta client secret.** `ClaudeGatewaySecretsStack` imports the secret by ARN (`oidcClientSecretArn`) and does not own it, so `cdk destroy` leaves it in Secrets Manager. Delete it yourself if you no longer need it, and remove any customer-managed KMS grant you added for the gateway execution role. The stack-generated JWT, admin write-key, and console session secrets are deleted with the stack.
 - **Your Okta application and group.** These are outside AWS and untouched by `cdk destroy`. Delete the Okta app registration and admin group yourself if you no longer need them.
 
 ## Ephemeral test teardown (required)
 
-For a temporary validation deployment, `cdk destroy --all` is only the first step. Teardown is not complete until the temporary customer-gateway resources, retained VPN/firewall log groups, Aurora final snapshot and PostgreSQL export log group are deleted, the retained KMS keys are scheduled for deletion, and the OIDC client secret created for the test is deleted. Do **not** use this section for an environment whose encrypted data or audit logs must remain readable.
+For a temporary validation deployment, `cdk destroy --all` is only the first step. Teardown is not complete until the temporary customer-gateway resources, retained gateway/console/Lambda/VPN/firewall log groups, Aurora final snapshot and PostgreSQL export log group are deleted, the retained KMS keys are scheduled for deletion, and the OIDC client secret created for the test is deleted. Do **not** use this section for an environment whose encrypted data or audit logs must remain readable.
 
 1. **Before destroying the stacks, capture the three KMS key ARNs created by this deployment.** Use the same terminal for the later steps so these values are available. If you are using a temporary AWS profile or shell environment, reload it before continuing.
 
@@ -77,15 +77,21 @@ For a temporary validation deployment, `cdk destroy --all` is only the first ste
 
 3. **Run `cdk destroy --all`** using the deployment's exact context values, as shown above.
 
-4. **Delete the retained Site-to-Site VPN tunnel log group**, if this deployment used `connectivity=s2s-vpn`, and the Network Firewall log group, if it used `egressFirewall=true`. Also delete the RDS-created PostgreSQL export log group:
+4. **Delete the retained log groups.** This covers the gateway, admin console, every Lambda log group under `/claude-gateway/lambda/`, the Site-to-Site VPN tunnel log group when `connectivity=s2s-vpn` was used, and the Network Firewall log group when `egressFirewall=true` was used. Also delete the RDS-created PostgreSQL export log group:
 
    ```bash
-   aws logs delete-log-group \
-     --log-group-name /aws/vendedlogs/claude-gateway/site-to-site-vpn \
-     --region <your-region>
-   aws logs delete-log-group \
-     --log-group-name /aws/vendedlogs/claude-gateway/network-firewall \
-     --region <your-region>
+   for prefix in /claude-gateway /aws/vendedlogs/claude-gateway; do
+     aws logs describe-log-groups \
+       --log-group-name-prefix "$prefix" \
+       --query 'logGroups[].logGroupName' --output text \
+       --region <your-region> \
+       | tr '\t' '\n' | while read -r log_group; do
+           [ -z "$log_group" ] && continue
+           aws logs delete-log-group \
+             --log-group-name "$log_group" \
+             --region <your-region>
+         done
+   done
    aws logs delete-log-group \
      --log-group-name "/aws/rds/cluster/$CLUSTER_ID/postgresql" \
      --region <your-region>
@@ -135,7 +141,7 @@ An empty result confirms all eight default stacks are gone (nine when the option
 
 For an ephemeral test deployment, also verify that:
 
-- `aws logs describe-log-groups --log-group-name-prefix /aws/vendedlogs/claude-gateway` returns no test log groups, and no `/aws/rds/cluster/` log group remains for the test cluster.
+- `aws logs describe-log-groups --log-group-name-prefix /claude-gateway` and the same command with `--log-group-name-prefix /aws/vendedlogs/claude-gateway` return no test log groups, and no `/aws/rds/cluster/` log group remains for the test cluster.
 - `aws rds describe-db-cluster-snapshots --snapshot-type manual --query "DBClusterSnapshots[?DBClusterIdentifier=='$CLUSTER_ID']"` returns no snapshots.
 - The captured KMS keys report `PendingDeletion` from `aws kms describe-key`.
 - No temporary customer-gateway instance, EIP, VPC, security group, or key pair remains.

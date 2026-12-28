@@ -2,7 +2,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { Construct } from 'constructs';
-import { Template } from 'aws-cdk-lib/assertions';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 import { GatewaySecrets } from '../lib/secrets-stack';
 
 // Fixed, fake environment for every test. Using a concrete account and
@@ -30,6 +30,44 @@ export function expectLambdaRuntime(
 
   expect(matches).toHaveLength(1);
   expect(matches[0][1].Properties.Runtime).toBe(expectedRuntime);
+}
+
+/**
+ * PLAN 0.12 log-group shape: explicit retention, audit-key encryption,
+ * and retention on stack deletion/update with rollback cleanup for the
+ * stable name.
+ */
+export function expectRetainedLogGroup(
+  template: Template,
+  logGroupName: string,
+  retentionInDays: number,
+): void {
+  template.hasResource('AWS::Logs::LogGroup', {
+    DeletionPolicy: 'RetainExceptOnCreate',
+    UpdateReplacePolicy: 'Retain',
+    Properties: {
+      LogGroupName: logGroupName,
+      RetentionInDays: retentionInDays,
+      KmsKeyId: Match.anyValue(),
+    },
+  });
+}
+
+/**
+ * Every Lambda in the stack must write to an explicit log group. Without
+ * this, Lambda recreates its default group with infinite retention and
+ * no KMS key.
+ */
+export function expectLambdaFunctionsUseExplicitLogGroups(
+  template: Template,
+): void {
+  const functions = Object.values(
+    template.findResources('AWS::Lambda::Function'),
+  );
+  expect(functions.length).toBeGreaterThan(0);
+  for (const fn of functions) {
+    expect(fn.Properties.LoggingConfig?.LogGroup).toBeDefined();
+  }
 }
 
 /**

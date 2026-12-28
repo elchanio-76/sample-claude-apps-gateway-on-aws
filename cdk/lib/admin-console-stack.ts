@@ -2,6 +2,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as iam from 'aws-cdk-lib/aws-iam';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
@@ -9,7 +10,10 @@ import * as nodejsLambda from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as customResources from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import * as path from 'path';
-import { ADMIN_CONSOLE_LOG_GROUP_NAME } from './log-group-names';
+import {
+  ADMIN_CONSOLE_LOG_GROUP_NAME,
+  LAMBDA_LOG_GROUP_NAMES,
+} from './log-group-names';
 
 export interface AdminConsoleStackProps extends cdk.StackProps {
   readonly vpc: ec2.Vpc;
@@ -26,6 +30,9 @@ export interface AdminConsoleStackProps extends cdk.StackProps {
   readonly gatewayExecutionRoleArn: string;
   readonly gatewayTaskDefinitionFamily: string;
   readonly sessionSecret: secretsmanager.Secret;
+  // PLAN 0.12: customer-managed key for the console audit log group and
+  // the URL-fixer Lambda log groups.
+  readonly auditKey: kms.IKey;
   // Built by BuildMachineStack on a real Linux x86_64 EC2 instance -- see
   // build-machine-stack.ts and gateway-stack.ts's gatewayImageUri comment.
   readonly adminConsoleImageUri: string;
@@ -155,9 +162,39 @@ export class AdminConsoleStack extends cdk.Stack {
       // Stable name for the same reason as gateway-stack.ts: the audit key
       // policy scopes its CloudWatch Logs grant to this exact ARN.
       logGroupName: ADMIN_CONSOLE_LOG_GROUP_NAME,
-      retention: logs.RetentionDays.TWO_WEEKS,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      // The console's sign-in and admin-action audit events live here, so
+      // this group uses the same 400-day retention and audit key as the
+      // gateway group (PLAN 0.12).
+      encryptionKey: props.auditKey,
+      retention: logs.RetentionDays.THIRTEEN_MONTHS, // 400 days
+      // Retain on delete/update, but allow an initial-create rollback to
+      // remove the stable-named group so a retry does not collide.
+      removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
     });
+
+    // Lambda's auto-created log groups have infinite retention and no KMS
+    // key. Give the URL fixer and its provider framework explicit groups
+    // with 90-day retention and the audit key (PLAN 0.12).
+    const urlFixerLogGroup = new logs.LogGroup(
+      this,
+      'AdminConsoleUrlFixerLogGroup',
+      {
+        logGroupName: LAMBDA_LOG_GROUP_NAMES.adminConsoleUrlFixer,
+        encryptionKey: props.auditKey,
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+      },
+    );
+    const urlFixerProviderLogGroup = new logs.LogGroup(
+      this,
+      'AdminConsoleUrlFixerProviderLogGroup',
+      {
+        logGroupName: LAMBDA_LOG_GROUP_NAMES.adminConsoleUrlFixerProvider,
+        encryptionKey: props.auditKey,
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+      },
+    );
 
     // Same collision concern as gateway-stack.ts's own serviceName -- an
     // earlier draft hardcoded "claude-gateway-admin-console", which
@@ -242,6 +279,7 @@ export class AdminConsoleStack extends cdk.Stack {
       handler: 'handler',
       role: urlFixerRole,
       timeout: cdk.Duration.seconds(60),
+      logGroup: urlFixerLogGroup,
       bundling: {
         // Same fix as gateway-stack.ts's GatewayUrlFixerFunction -- see
         // lib/lambda/gateway-url-fixer.ts's comment for why this must be
@@ -254,6 +292,7 @@ export class AdminConsoleStack extends cdk.Stack {
 
     const urlFixerProvider = new customResources.Provider(this, 'AdminConsoleUrlFixerProvider', {
       onEventHandler: urlFixerFunction,
+      logGroup: urlFixerProviderLogGroup,
     });
 
     new cdk.CustomResource(this, 'AdminConsoleUrlFixer', {

@@ -16,10 +16,18 @@ export interface KeysStackProps extends cdk.StackProps {
    * `log-group-names.ts`, which is also used by the stacks that create the
    * log groups, so the key policy and the log groups cannot drift apart.
    *
-   * 0.12 attaches this key to the gateway and console log groups. 0.6c and
-   * C6 add the S2S tunnel and OTEL log groups and must extend this list.
+   * 0.12 attaches this key to the gateway, console and Lambda log groups.
+   * 0.6c added the S2S tunnel group, 0.8 the Network Firewall group, and
+   * C6 adds the OTEL collector group; each must be listed here.
    */
   readonly auditLogGroupNames: string[];
+  /**
+   * ArnLike patterns for log groups whose names are not known until
+   * deploy time. 0.12 uses this for the RDS-created
+   * `/aws/rds/cluster/<cluster-id>/postgresql` group. Exact names belong
+   * in `auditLogGroupNames`; patterns are the exception, not the default.
+   */
+  readonly auditLogGroupNamePatterns?: string[];
 }
 
 /**
@@ -76,14 +84,24 @@ export class KeysStack extends cdk.Stack {
       }),
     });
 
-    const auditLogGroupArns = props.auditLogGroupNames.map((name) =>
-      this.formatArn({
-        service: 'logs',
-        resource: 'log-group',
-        resourceName: name,
-        arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
-      }),
-    );
+    const auditLogGroupArns = [
+      ...props.auditLogGroupNames.map((name) =>
+        this.formatArn({
+          service: 'logs',
+          resource: 'log-group',
+          resourceName: name,
+          arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+        }),
+      ),
+      ...(props.auditLogGroupNamePatterns ?? []).map((pattern) =>
+        this.formatArn({
+          service: 'logs',
+          resource: 'log-group',
+          resourceName: pattern,
+          arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+        }),
+      ),
+    ];
 
     // CloudWatch Logs requires Encrypt*, Decrypt*, ReEncrypt*,
     // GenerateDataKey* and Describe* to use a customer-managed key. The
