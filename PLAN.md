@@ -1,6 +1,6 @@
 # Implementation plan: regulated-FS deployment of the Claude apps gateway
 
-Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 done (customer-gateway tunnels, failover, on-premises reachability, and alarms live-verified; device-flow sign-in deferred); 0.7 implemented (endpoint assertions and synth pass; live NAT/DNS verification pending); 0.8 implemented (optional, off by default; AWS Emulator control-plane test passes; live AWS data-plane verification pending); 0.9 implemented (assertion tests, type check and synth/cdk-nag pass; live RDS verification deferred); 0.10 implemented (optional HA profile; emulator control-plane test passes; live AZ/CLI/load verification deferred).**
+Source: findings in [TASKLOG.md](TASKLOG.md) (A–F, G) plus a read of the CDK stacks. Status: **in progress; 0.1 done; 0.2 done (AWS deployment smoke test passed; Okta/Entra authentication and inference checks deferred); 0.3 done (keys created; service attachment comes in the later steps); 0.4 done (private console subnets; source-IP enforcement dropped after AWS testing found a shared Express Mode ALB); 0.5 implemented (live AWS verification pending); 0.6 done (customer-gateway tunnels, failover, on-premises reachability, and alarms live-verified; device-flow sign-in deferred); 0.7 implemented (endpoint assertions and synth pass; live NAT/DNS verification pending); 0.8 implemented (optional, off by default; AWS Emulator control-plane test passes; live AWS data-plane verification pending); 0.9 implemented (assertion tests, type check and synth/cdk-nag pass; live RDS verification deferred); 0.10 implemented (optional HA profile; emulator control-plane test passes; live AZ/CLI/load verification deferred); 0.11 implemented (OIDC client secret imported from a pre-created Secrets Manager ARN; offline tests, type check and synth pass; live verification deferred to the Section 0 live test); 0.12 implemented (gateway/console/VPN/firewall/RDS log groups 400 days, Lambda log groups 90 days, audit-key encryption and retained removal policies; offline tests, type check and synth/cdk-nag pass; live verification pending).**
 
 ## Target and constraints
 
@@ -72,12 +72,12 @@ These steps come from the regulatory target rather than from a tasklog category,
 - **Why separate from 0.2a:** land this as its own change where possible, so a gateway regression and a CDK/runtime regression can be diagnosed independently.
 
 **0.3 Create customer-managed KMS keys** (new `KeysStack`), with rotation on and RETAIN removal.
-- **Status:** done. `KeysStack` creates the three keys with rotation and RETAIN and exposes their ARNs. The audit key's CloudWatch Logs grant is scoped to the gateway and console log-group ARNs, using the stable names in `log-group-names.ts`; 0.6c and C6 extend it to the tunnel and OTEL log groups. Consumers attach in 0.9, 0.12, 0.13, C4 and C13.
+- **Status:** done. `KeysStack` creates the three keys with rotation and RETAIN and exposes their ARNs. The audit key's CloudWatch Logs grant is scoped to the gateway, console, Lambda, VPN tunnel and RDS log-group ARNs, using the stable names in `log-group-names.ts` (RDS uses an ArnLike pattern because its cluster-identifier suffix is generated); 0.8 adds the firewall group and C6 adds the OTEL group. Consumers attach in 0.9, 0.12, 0.13, C4 and C13.
 
 | Key | Encrypts | Who can decrypt |
 |---|---|---|
 | `platform` | Aurora, Secrets Manager, ECR | Service roles |
-| `audit` | Gateway, console, VPN tunnel and OTEL log groups; CloudTrail if created here | Log readers, FinOps |
+| `audit` | Gateway, console, Lambda, VPN tunnel, firewall, RDS PostgreSQL export and OTEL log groups; CloudTrail if created here | Log readers, FinOps |
 | `prompt-data` | Bedrock invocation logs only | Bedrock delivery role and the investigator role [Q4] |
 
 - **Verify:** assertion tests check key rotation, key policies grant `logs.<region>.amazonaws.com` only on the intended log-group ARNs, and `prompt-data` has no `kms:Decrypt` grant for the admin console or gateway roles.
@@ -171,21 +171,25 @@ Developer identity comes from Entra at the application layer (gateway OIDC). Wit
 - **Load test:** run in a **non-production** copy (the docs say never to enable `load_test_mode` on a live gateway) with about 100 concurrent streaming sessions. Check CPU stays below the 60% scale target.
 
 **0.11 Stop passing the OIDC secret through CDK context.**
+- **Status:** implemented. `-c oidcClientSecretArn=…` imports the pre-created secret; a legacy `oidcClientSecret` context value is rejected so plaintext cannot reach `cdk.context.json`. Jest (67 tests), `npx tsc --noEmit`, and synth/cdk-nag pass, and `grep` of `cdk.out/` and `cdk.context.json` finds no secret value. Live gateway boot with the imported secret is deferred to the Section 0 live test.
 - **Change:** take a pre-created Secrets Manager ARN (`-c oidcClientSecretArn=…`) instead of `-c oidcClientSecret=`. The current method writes plaintext to `cdk.context.json` and the template.
 - **Superseded by:** A5 (certificate auth) if it's adopted.
 - **Verify:** `grep` of `cdk.out/` and `cdk.context.json` finds no secret value.
 
 **0.12 Retention and removal policies on every log group.**
-- **Change:** set `RETAIN` and the `audit` KMS key everywhere. The gateway log group is especially important, because it holds the audit events.
+- **Status:** implemented. Gateway, console, S2S VPN tunnel, optional Network Firewall and RDS PostgreSQL export log groups use 400 days; every app-owned and provider-framework Lambda log group uses 90 days. All use the `audit` key and a retained removal policy. Stable-named groups use `RETAIN_ON_UPDATE_OR_DELETE` rather than plain `RETAIN`, matching 0.6c/0.8: a normal `cdk destroy` retains them, but a failed initial create can roll back and a retry does not collide with the stable name. The RDS group is configured through the Logs API because RDS creates it. No S3 bucket or Object Lock is created in this step; B7 owns the long-term archive. 73 Jest tests, `npx tsc --noEmit` and synth/cdk-nag pass for the default and firewall profiles; live verification is pending.
+- **Change:** set a retained removal policy and the `audit` KMS key everywhere. The gateway log group is especially important, because it holds the audit events.
 
 | Log group | Retention |
 |---|---|
 | Gateway (holds audit events) | 400 days |
 | Admin console | 400 days |
 | S2S VPN tunnel logs | 400 days |
+| Network Firewall alert/flow logs (optional) | 400 days |
+| RDS PostgreSQL export logs | 400 days |
 | Lambda log groups | 90 days |
 
-- **Verify:** `aws logs describe-log-groups --query 'logGroups[].[logGroupName,retentionInDays,kmsKeyId]'` shows no `null` retention or key on our groups.
+- **Verify:** `aws logs describe-log-groups --query 'logGroups[].[logGroupName,retentionInDays,kmsKeyId]'` shows no `null` retention or key on our groups. The concrete commands are in `docs/03-verify.md` §3.11.
 
 **0.13 Harden ECR.**
 - **Change:** turn on scan-on-push and immutable tags.

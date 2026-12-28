@@ -9,7 +9,10 @@ import * as customResources from 'aws-cdk-lib/custom-resources';
 import * as route53resolver from 'aws-cdk-lib/aws-route53resolver';
 import { Construct } from 'constructs';
 import { isIP } from 'node:net';
-import { S2S_VPN_TUNNEL_LOG_GROUP_NAME } from './log-group-names';
+import {
+  LAMBDA_LOG_GROUP_NAMES,
+  S2S_VPN_TUNNEL_LOG_GROUP_NAME,
+} from './log-group-names';
 
 export type ConnectivityMode = 's2s-vpn' | 'tgw' | 'none';
 
@@ -488,6 +491,20 @@ export class ConnectivityStack extends cdk.Stack {
       });
     }
 
+    // Lambda's auto-created log group has infinite retention and no KMS
+    // key. Give the tunnel-telemetry singleton an explicit group with
+    // 90-day retention and the audit key (PLAN 0.12).
+    const telemetryLogGroup = new logs.LogGroup(
+      this,
+      'TunnelTelemetryLogGroup',
+      {
+        logGroupName: LAMBDA_LOG_GROUP_NAMES.vpnTunnelTelemetry,
+        encryptionKey: props.auditKey,
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+      },
+    );
+
     // CloudFormation exposes only the VPN connection ID, not the two tunnel
     // outside addresses. Read them back so each CloudWatch alarm is scoped
     // to one tunnel rather than averaging both tunnels together.
@@ -525,6 +542,7 @@ export class ConnectivityStack extends cdk.Stack {
       // Lambda runtime's built-in SDK; avoid an unnecessary npm install at
       // deploy time.
       installLatestAwsSdk: false,
+      logGroup: telemetryLogGroup,
     });
     telemetry.node.addDependency(vpnConnection);
 

@@ -1,11 +1,17 @@
 import { Match, Template } from 'aws-cdk-lib/assertions';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import { AdminConsoleStack } from '../lib/admin-console-stack';
-import { ADMIN_CONSOLE_LOG_GROUP_NAME } from '../lib/log-group-names';
+import {
+  ADMIN_CONSOLE_LOG_GROUP_NAME,
+  LAMBDA_LOG_GROUP_NAMES,
+} from '../lib/log-group-names';
 import {
   FixtureStack,
   TEST_ENV,
   createTestApp,
+  expectLambdaFunctionsUseExplicitLogGroups,
   expectLambdaRuntime,
+  expectRetainedLogGroup,
 } from './helpers';
 
 describe('AdminConsoleStack', () => {
@@ -23,6 +29,7 @@ describe('AdminConsoleStack', () => {
     gatewayExecutionRoleArn: 'arn:aws:iam::123456789012:role/gateway-execution',
     gatewayTaskDefinitionFamily: 'default-gateway',
     sessionSecret: fixture.consoleSessionSecret,
+    auditKey: new kms.Key(fixture, 'AuditKey'),
     adminConsoleImageUri:
       '123456789012.dkr.ecr.us-east-2.amazonaws.com/admin-console:test',
   });
@@ -87,12 +94,26 @@ describe('AdminConsoleStack', () => {
     });
   });
 
-  test('keeps console logs for two weeks', () => {
-    // PLAN.md 0.12 raises this to 400 days with the audit KMS key.
-    template.hasResourceProperties('AWS::Logs::LogGroup', {
-      LogGroupName: ADMIN_CONSOLE_LOG_GROUP_NAME,
-      RetentionInDays: 14,
-    });
+  test('keeps console audit logs for 400 days with the audit key', () => {
+    expectRetainedLogGroup(
+      template,
+      ADMIN_CONSOLE_LOG_GROUP_NAME,
+      400,
+    );
+  });
+
+  test('gives the URL-fixer Lambdas 90-day encrypted log groups', () => {
+    expectRetainedLogGroup(
+      template,
+      LAMBDA_LOG_GROUP_NAMES.adminConsoleUrlFixer,
+      90,
+    );
+    expectRetainedLogGroup(
+      template,
+      LAMBDA_LOG_GROUP_NAMES.adminConsoleUrlFixerProvider,
+      90,
+    );
+    expectLambdaFunctionsUseExplicitLogGroups(template);
   });
 
   test('passes Express endpoint URLs through without adding another scheme', () => {

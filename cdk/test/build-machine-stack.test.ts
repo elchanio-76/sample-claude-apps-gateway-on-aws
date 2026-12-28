@@ -1,10 +1,14 @@
 import { Match, Template } from 'aws-cdk-lib/assertions';
+import * as kms from 'aws-cdk-lib/aws-kms';
 import { BuildMachineStack } from '../lib/build-machine-stack';
+import { LAMBDA_LOG_GROUP_NAMES } from '../lib/log-group-names';
 import {
   FixtureStack,
   TEST_ENV,
   createTestApp,
+  expectLambdaFunctionsUseExplicitLogGroups,
   expectLambdaRuntime,
+  expectRetainedLogGroup,
 } from './helpers';
 
 describe('BuildMachineStack', () => {
@@ -14,6 +18,7 @@ describe('BuildMachineStack', () => {
     env: TEST_ENV,
     vpc: fixture.vpc,
     buildSubnets: fixture.vpc.privateSubnets,
+    auditKey: new kms.Key(fixture, 'AuditKey'),
   });
   const template = Template.fromStack(stack);
 
@@ -94,6 +99,20 @@ describe('BuildMachineStack', () => {
 
   test('runs the image builder on Node.js 26', () => {
     expectLambdaRuntime(template, 'ImageBuilderFunction');
+  });
+
+  test('gives the image-builder Lambdas 90-day encrypted log groups', () => {
+    expectRetainedLogGroup(
+      template,
+      LAMBDA_LOG_GROUP_NAMES.imageBuilder,
+      90,
+    );
+    expectRetainedLogGroup(
+      template,
+      LAMBDA_LOG_GROUP_NAMES.imageBuilderProvider,
+      90,
+    );
+    expectLambdaFunctionsUseExplicitLogGroups(template);
   });
 
   test('uses a source-addressed gateway image tag', () => {

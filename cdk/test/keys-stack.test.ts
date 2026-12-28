@@ -4,6 +4,8 @@ import { KeysStack } from '../lib/keys-stack';
 import {
   ADMIN_CONSOLE_LOG_GROUP_NAME,
   GATEWAY_LOG_GROUP_NAME,
+  LAMBDA_LOG_GROUP_NAME_LIST,
+  RDS_POSTGRES_LOG_GROUP_PATTERN,
   S2S_VPN_TUNNEL_LOG_GROUP_NAME,
 } from '../lib/log-group-names';
 import { TEST_ENV, createTestApp } from './helpers';
@@ -12,6 +14,7 @@ const AUDIT_LOG_GROUP_NAMES = [
   GATEWAY_LOG_GROUP_NAME,
   ADMIN_CONSOLE_LOG_GROUP_NAME,
   S2S_VPN_TUNNEL_LOG_GROUP_NAME,
+  ...LAMBDA_LOG_GROUP_NAME_LIST,
 ];
 
 describe('KeysStack', () => {
@@ -19,6 +22,7 @@ describe('KeysStack', () => {
   const stack = new KeysStack(app, 'Keys', {
     env: TEST_ENV,
     auditLogGroupNames: AUDIT_LOG_GROUP_NAMES,
+    auditLogGroupNamePatterns: [RDS_POSTGRES_LOG_GROUP_PATTERN],
   });
   const template = Template.fromStack(stack);
   const keys = template.findResources('AWS::KMS::Key');
@@ -70,7 +74,10 @@ describe('KeysStack', () => {
       ].sort(),
     );
 
-    const expectedLogGroupArns = AUDIT_LOG_GROUP_NAMES.map((name) =>
+    const expectedLogGroupArns = [
+      ...AUDIT_LOG_GROUP_NAMES,
+      RDS_POSTGRES_LOG_GROUP_PATTERN,
+    ].map((name) =>
       stack.formatArn({
         service: 'logs',
         resource: 'log-group',

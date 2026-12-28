@@ -1,11 +1,14 @@
 import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as kms from 'aws-cdk-lib/aws-kms';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as rds from 'aws-cdk-lib/aws-rds';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as customResources from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
+import { LAMBDA_LOG_GROUP_NAMES } from './log-group-names';
 
 export interface DatabaseStackProps extends cdk.StackProps {
   readonly vpc: ec2.Vpc;
@@ -18,6 +21,9 @@ export interface DatabaseStackProps extends cdk.StackProps {
   // is transparent to the gateway; the task roles do not need decrypt
   // grants on this key.
   readonly platformKey: kms.IKey;
+  // PLAN 0.12: audit key for the database custom-resource Lambda log
+  // groups and for the RDS-created PostgreSQL export log group.
+  readonly auditKey: kms.IKey;
 }
 
 /**
@@ -119,10 +125,35 @@ export class DatabaseStack extends cdk.Stack {
       },
     });
 
+    // Lambda's auto-created log groups have infinite retention and no KMS
+    // key. Give the URL combiner and its provider framework explicit
+    // groups with 90-day retention and the audit key (PLAN 0.12).
+    const combinerLogGroup = new logs.LogGroup(
+      this,
+      'PostgresUrlCombinerLogGroup',
+      {
+        logGroupName: LAMBDA_LOG_GROUP_NAMES.postgresUrlCombiner,
+        encryptionKey: props.auditKey,
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+      },
+    );
+    const combinerProviderLogGroup = new logs.LogGroup(
+      this,
+      'PostgresUrlCombinerProviderLogGroup',
+      {
+        logGroupName: LAMBDA_LOG_GROUP_NAMES.postgresUrlCombinerProvider,
+        encryptionKey: props.auditKey,
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+      },
+    );
+
     const combinerFunction = new lambda.Function(this, 'PostgresUrlCombinerFunction', {
       runtime: lambda.Runtime.NODEJS_26_X,
       handler: 'index.handler',
       timeout: cdk.Duration.seconds(30),
+      logGroup: combinerLogGroup,
       code: lambda.Code.fromInline(`
         const { SecretsManagerClient, GetSecretValueCommand, PutSecretValueCommand } = require('@aws-sdk/client-secrets-manager');
         const client = new SecretsManagerClient({});
@@ -151,6 +182,7 @@ export class DatabaseStack extends cdk.Stack {
 
     const provider = new customResources.Provider(this, 'PostgresUrlCombinerProvider', {
       onEventHandler: combinerFunction,
+      logGroup: combinerProviderLogGroup,
     });
 
     new cdk.CustomResource(this, 'PostgresUrlCombiner', {
@@ -167,5 +199,94 @@ export class DatabaseStack extends cdk.Stack {
         clusterResourceId: this.cluster.clusterResourceIdentifier,
       },
     }).node.addDependency(this.cluster);
+
+    this.configurePostgresLogGroup(props.auditKey);
+  }
+
+  /**
+   * RDS creates the PostgreSQL export log group itself, named
+   * `/aws/rds/cluster/<cluster-identifier>/postgresql`, with infinite
+   * retention and no KMS key. Declaring a `logs.LogGroup` with that name
+   * would race the RDS-created group, so set the properties after the
+   * cluster exists through the CloudWatch Logs API instead.
+   *
+   * Both calls share one singleton custom-resource Lambda and its
+   * explicit 90-day log group. The log group name is an RDS-owned
+   * resource, so there is no Delete call: teardown removes it with the
+   * cluster (or explicitly for ephemeral test deployments, as
+   * docs/05-cleanup.md describes).
+   */
+  private configurePostgresLogGroup(auditKey: kms.IKey): void {
+    const logGroupName = `/aws/rds/cluster/${this.cluster.clusterIdentifier}/postgresql`;
+    const logGroupArn = this.formatArn({
+      service: 'logs',
+      resource: 'log-group',
+      resourceName: logGroupName,
+      arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+    });
+    const logSettingsLogGroup = new logs.LogGroup(
+      this,
+      'RdsLogSettingsLogGroup',
+      {
+        logGroupName: LAMBDA_LOG_GROUP_NAMES.rdsLogSettings,
+        encryptionKey: auditKey,
+        retention: logs.RetentionDays.THREE_MONTHS,
+        removalPolicy: cdk.RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE,
+      },
+    );
+    const policy = customResources.AwsCustomResourcePolicy.fromStatements([
+      new iam.PolicyStatement({
+        actions: ['logs:PutRetentionPolicy', 'logs:AssociateKmsKey'],
+        resources: [logGroupArn],
+      }),
+      new iam.PolicyStatement({
+        actions: ['kms:DescribeKey'],
+        resources: [auditKey.keyArn],
+      }),
+    ]);
+    const physicalResourceId = customResources.PhysicalResourceId.of(
+      'rds-postgresql-log-settings',
+    );
+    const shared = {
+      // The APIs are long-standing and available in the Lambda runtime's
+      // built-in SDK; avoid an unnecessary npm install at deploy time.
+      installLatestAwsSdk: false,
+      logGroup: logSettingsLogGroup,
+      policy,
+    };
+
+    new customResources.AwsCustomResource(this, 'PostgresLogRetention', {
+      resourceType: 'Custom::RdsPostgresLogRetention',
+      ...shared,
+      onCreate: {
+        service: 'CloudWatchLogs',
+        action: 'putRetentionPolicy',
+        parameters: { logGroupName, retentionInDays: 400 },
+        physicalResourceId,
+      },
+      onUpdate: {
+        service: 'CloudWatchLogs',
+        action: 'putRetentionPolicy',
+        parameters: { logGroupName, retentionInDays: 400 },
+        physicalResourceId,
+      },
+    });
+
+    new customResources.AwsCustomResource(this, 'PostgresLogEncryption', {
+      resourceType: 'Custom::RdsPostgresLogEncryption',
+      ...shared,
+      onCreate: {
+        service: 'CloudWatchLogs',
+        action: 'associateKmsKey',
+        parameters: { logGroupName, kmsKeyId: auditKey.keyArn },
+        physicalResourceId,
+      },
+      onUpdate: {
+        service: 'CloudWatchLogs',
+        action: 'associateKmsKey',
+        parameters: { logGroupName, kmsKeyId: auditKey.keyArn },
+        physicalResourceId,
+      },
+    });
   }
 }

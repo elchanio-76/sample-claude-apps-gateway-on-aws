@@ -169,3 +169,48 @@ aws ecs stop-task \
 ```
 Expect no non-200 responses, and expect ECS to replace the task until two are running again. The connected-CLI equivalent requires working Okta/Entra authentication and remains deferred until an IdP is available.
 The approximately 100-session streaming load test also requires CLI authentication. Run it only in a non-production copy with `load_test_mode` enabled, never on a live gateway, and confirm CPU stays below the 60% scale target.
+
+## 3.10 OIDC client secret handling (PLAN 0.11)
+
+This check does not require an IdP. The deployment references a pre-created secret; it does not create one. Confirm the secret still exists in Secrets Manager and that no secret value reached the synthesized templates or context:
+
+```bash
+aws secretsmanager describe-secret \
+  --secret-id <your-oidc-client-secret-arn> \
+  --query '{Arn:ARN,Name:Name,KmsKeyId:KmsKeyId}' \
+  --region <your-region>
+
+# Run from the repo root after cdk synth. Both greps must return no matches.
+grep -R '"SecretString"' cdk/cdk.out/*.template.json
+grep -n 'oidcClientSecret=' cdk/cdk.context.json
+```
+
+`grep` exits 1 with no output when there are no matches. The generated JWT, admin write-key, and console session secrets use `GenerateSecretString` and are expected in the templates; the Okta client secret must not appear as a `SecretString` value. Only `oidcClientSecretArn` may appear in context.
+## 3.11 Log retention and encryption (PLAN 0.12)
+This infrastructure check does not require an IdP. List the log groups the deployment owns, with their retention and KMS key:
+```bash
+aws logs describe-log-groups \
+  --log-group-name-prefix /claude-gateway \
+  --query 'logGroups[].{Name:logGroupName,Retention:retentionInDays,KmsKey:kmsKeyId}' \
+  --region <your-region>
+aws logs describe-log-groups \
+  --log-group-name-prefix /aws/vendedlogs/claude-gateway \
+  --query 'logGroups[].{Name:logGroupName,Retention:retentionInDays,KmsKey:kmsKeyId}' \
+  --region <your-region>
+aws logs describe-log-groups \
+  --log-group-name-prefix "/aws/rds/cluster/$CLUSTER_ID/postgresql" \
+  --query 'logGroups[].{Name:logGroupName,Retention:retentionInDays,KmsKey:kmsKeyId}' \
+  --region <your-region>
+```
+`$CLUSTER_ID` is the Aurora cluster identifier captured in [05-cleanup.md](05-cleanup.md). Expect:
+
+| Log group | Retention | KMS key |
+|---|---|---|
+| `/claude-gateway/gateway` | 400 | `audit` key ARN |
+| `/claude-gateway/admin-console` | 400 | `audit` key ARN |
+| `/claude-gateway/lambda/*` | 90 | `audit` key ARN |
+| `/aws/vendedlogs/claude-gateway/site-to-site-vpn` | 400 | `audit` key ARN |
+| `/aws/vendedlogs/claude-gateway/network-firewall` (only with `egressFirewall=true`) | 400 | `audit` key ARN |
+| `/aws/rds/cluster/<cluster-id>/postgresql` | 400 | `audit` key ARN |
+
+No group may show a `null` retention or key. The RDS group is created by RDS and configured by the `ClaudeGatewayDatabaseStack` custom resource, so it appears after the cluster is available. All of these groups are retained when their stack is deleted; ephemeral teardown deletes them explicitly. PLAN 0.12 deliberately creates no S3 log bucket and no Object Lock: the long-term S3 archive is PLAN B7.

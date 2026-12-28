@@ -2,8 +2,17 @@ import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import { ConnectivityMode, ConnectivityStack } from '../lib/connectivity-stack';
-import { S2S_VPN_TUNNEL_LOG_GROUP_NAME } from '../lib/log-group-names';
-import { FixtureStack, TEST_ENV, createTestApp } from './helpers';
+import {
+  LAMBDA_LOG_GROUP_NAMES,
+  S2S_VPN_TUNNEL_LOG_GROUP_NAME,
+} from '../lib/log-group-names';
+import {
+  FixtureStack,
+  TEST_ENV,
+  createTestApp,
+  expectLambdaFunctionsUseExplicitLogGroups,
+  expectRetainedLogGroup,
+} from './helpers';
 
 const ON_PREM_CIDRS = ['10.20.0.0/16', '10.30.0.0/16'];
 
@@ -151,6 +160,19 @@ describe('ConnectivityStack', () => {
     });
   });
 
+  test('gives the tunnel-telemetry Lambda a 90-day encrypted log group', () => {
+    const { template } = buildConnectivity('s2s-vpn', {
+      onPremCidrs: ON_PREM_CIDRS,
+      customerGatewayIp: '203.0.113.10',
+      customerGatewayAsn: 65000,
+    });
+    expectRetainedLogGroup(
+      template,
+      LAMBDA_LOG_GROUP_NAMES.vpnTunnelTelemetry,
+      90,
+    );
+    expectLambdaFunctionsUseExplicitLogGroups(template);
+  });
   test('s2s-vpn propagates dynamic routes to both private route tables', () => {
     const { template } = buildConnectivity('s2s-vpn', {
       onPremCidrs: ON_PREM_CIDRS,

@@ -6,7 +6,9 @@ import { KeysStack } from '../lib/keys-stack';
 import {
   ADMIN_CONSOLE_LOG_GROUP_NAME,
   GATEWAY_LOG_GROUP_NAME,
+  LAMBDA_LOG_GROUP_NAME_LIST,
   NETWORK_FIREWALL_LOG_GROUP_NAME,
+  RDS_POSTGRES_LOG_GROUP_PATTERN,
   S2S_VPN_TUNNEL_LOG_GROUP_NAME,
 } from '../lib/log-group-names';
 import { DatabaseStack } from '../lib/database-stack';
@@ -44,34 +46,40 @@ const adminOktaGroupName = app.node.tryGetContext('adminOktaGroupName') ?? 'clau
 if (!oidcIssuer || !oidcClientId) {
   throw new Error(
     'Missing required context values. Pass them with -c, e.g.:\n' +
-    '  cdk deploy --all -c oidcIssuer=https://your-org.okta.com -c oidcClientId=0oaXXXXXXXXXXXXXXXXX -c oidcClientSecret=...\n' +
+    '  cdk deploy --all -c oidcIssuer=https://your-org.okta.com -c oidcClientId=0oaXXXXXXXXXXXXXXXXX -c oidcClientSecretArn=arn:aws:secretsmanager:...\n' +
     'See docs/01-prerequisites.md for how to obtain these from your Okta app registration.'
   );
 }
 
 // The OIDC client secret is real, external configuration from your Okta
-// app registration -- passed the same way as oidcIssuer and oidcClientId,
-// via -c. The gateway's own config schema treats client_secret as
-// required and validates it at boot (confirmed against
-// https://claude-code.mintlify.app/en/claude-apps-gateway-config), so this
-// can't be deferred to a manual post-deploy step the way an earlier draft
-// of this app did -- that caused the gateway to crash-loop on every launch
-// attempt, since ECS Express Mode gives up and CloudFormation rolls back
-// the whole stack before a human ever gets the chance to intervene. The
-// real value must exist before ClaudeGatewayStack ever creates the ECS
-// service. This is a reference/PoC-oriented deployment; production use
-// should consider sourcing this from an existing out-of-band secret rather
-// than CDK context, since context values are written to cdk.context.json
-// on disk.
-const oidcClientSecretRaw = app.node.tryGetContext('oidcClientSecret');
-if (!oidcClientSecretRaw) {
+// app registration. PLAN 0.11 passes the ARN of a pre-created Secrets
+// Manager secret instead of the plaintext value: CDK context is written
+// verbatim to cdk.context.json, so a secret value would sit on disk and
+// in the synthesized template. The secret must exist before the gateway
+// ECS service starts, because the gateway validates client_secret as a
+// required config key at boot and ECS Express Mode rolls the stack back
+// if the task cannot start.
+const legacyOidcClientSecret = app.node.tryGetContext('oidcClientSecret');
+if (legacyOidcClientSecret !== undefined) {
   throw new Error(
-    'Missing required context value. Pass it with -c, e.g.:\n' +
-    '  cdk deploy --all -c oidcClientSecret="<your Okta client secret>" -c oidcIssuer=... -c oidcClientId=...\n' +
+    'The oidcClientSecret context value is no longer supported: it writes the plaintext secret to cdk.context.json. ' +
+    'Remove it from the command line and cdk.context.json, create the secret in Secrets Manager, and pass ' +
+    '-c oidcClientSecretArn=<secret ARN> instead. See docs/01-prerequisites.md.'
+  );
+}
+const oidcClientSecretArn = app.node.tryGetContext('oidcClientSecretArn');
+if (!oidcClientSecretArn) {
+  throw new Error(
+    'Missing required context value. Create the Okta client secret in Secrets Manager and pass its ARN with -c, e.g.:\n' +
+    '  cdk deploy --all -c oidcClientSecretArn=arn:aws:secretsmanager:<region>:<account>:secret:<name>-<suffix> -c oidcIssuer=... -c oidcClientId=...\n' +
     'See docs/01-prerequisites.md and docs/02-deploy.md.'
   );
 }
-const oidcClientSecretValue = cdk.SecretValue.unsafePlainText(oidcClientSecretRaw);
+if (!/^arn:[^:]+:secretsmanager:[^:]+:\d{12}:secret:.+/.test(String(oidcClientSecretArn))) {
+  throw new Error(
+    `oidcClientSecretArn must be a complete Secrets Manager secret ARN (arn:<partition>:secretsmanager:<region>:<account>:secret:<name>-<suffix>), got: ${oidcClientSecretArn}`
+  );
+}
 
 function contextList(name: string): string[] | undefined {
   const value = app.node.tryGetContext(name);
@@ -135,15 +143,18 @@ const network = new NetworkStack(app, 'ClaudeGatewayNetworkStack', {
 });
 
 // Customer-managed keys are created before the services that will use them.
-// 0.9 attaches the platform key to Aurora storage. Later steps attach it to
-// Secrets Manager and ECR, and attach the audit key to log groups and
-// CloudTrail and the prompt-data key to Bedrock invocation logging. The
-// audit key's CloudWatch Logs grant is scoped to the stable log group names
-// in log-group-names.ts; C6 adds the OTEL log group to this list.
+// 0.9 attaches the platform key to Aurora storage, and 0.12 attaches the
+// audit key to the gateway, console, Lambda and RDS PostgreSQL log groups.
+// Later steps attach it to CloudTrail and the prompt-data key to Bedrock
+// invocation logging. The audit key's CloudWatch Logs grant is scoped to
+// the stable log group names in log-group-names.ts; C6 adds the OTEL log
+// group to this list. The RDS PostgreSQL export group is the one exception
+// to exact names because RDS generates its cluster-identifier suffix.
 const auditLogGroupNames = [
   GATEWAY_LOG_GROUP_NAME,
   ADMIN_CONSOLE_LOG_GROUP_NAME,
   S2S_VPN_TUNNEL_LOG_GROUP_NAME,
+  ...LAMBDA_LOG_GROUP_NAME_LIST,
 ];
 if (egressFirewall) {
   auditLogGroupNames.push(NETWORK_FIREWALL_LOG_GROUP_NAME);
@@ -152,6 +163,7 @@ if (egressFirewall) {
 const keys = new KeysStack(app, 'ClaudeGatewayKeysStack', {
   env,
   auditLogGroupNames,
+  auditLogGroupNamePatterns: [RDS_POSTGRES_LOG_GROUP_PATTERN],
 });
 
 const connectivityStack = new ConnectivityStack(app, 'ClaudeGatewayConnectivityStack', {
@@ -176,12 +188,13 @@ const database = new DatabaseStack(app, 'ClaudeGatewayDatabaseStack', {
   databaseSecurityGroup: network.databaseSecurityGroup,
   privateSubnets: network.privateSubnets,
   platformKey: keys.platformKey,
+  auditKey: keys.auditKey,
 });
 
 const secrets = new SecretsStack(app, 'ClaudeGatewaySecretsStack', {
   env,
   postgresUrl: database.postgresUrlSecret,
-  oidcClientSecretValue,
+  oidcClientSecretArn,
 });
 
 // Builds and pushes both container images on a real, temporary Linux
@@ -194,6 +207,7 @@ const buildMachine = new BuildMachineStack(app, 'ClaudeGatewayBuildMachineStack'
   env,
   vpc: network.vpc,
   buildSubnets: network.buildSubnets,
+  auditKey: keys.auditKey,
 });
 
 const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {
@@ -205,6 +219,7 @@ const gateway = new GatewayStack(app, 'ClaudeGatewayStack', {
   oidcClientId,
   adminOktaGroupName,
   secrets: secrets.gatewaySecrets,
+  auditKey: keys.auditKey,
   gatewayImageUri: buildMachine.gatewayImageUri,
   additionalSecurityGroups: connectivityStack.onPremIngressSecurityGroup
     ? [connectivityStack.onPremIngressSecurityGroup]
@@ -227,6 +242,7 @@ const adminConsole = new AdminConsoleStack(app, 'ClaudeGatewayAdminConsoleStack'
   gatewayExecutionRoleArn: gateway.executionRoleArn,
   gatewayTaskDefinitionFamily: gateway.taskDefinitionFamily,
   sessionSecret: secrets.consoleSessionSecret,
+  auditKey: keys.auditKey,
   adminConsoleImageUri: buildMachine.adminConsoleImageUri,
   additionalSecurityGroups: connectivityStack.onPremIngressSecurityGroup
     ? [connectivityStack.onPremIngressSecurityGroup]
