@@ -214,3 +214,54 @@ aws logs describe-log-groups \
 | `/aws/rds/cluster/<cluster-id>/postgresql` | 400 | `audit` key ARN |
 
 No group may show a `null` retention or key. The RDS group is created by RDS and configured by the `ClaudeGatewayDatabaseStack` custom resource, so it appears after the cluster is available. All of these groups are retained when their stack is deleted; ephemeral teardown deletes them explicitly. PLAN 0.12 deliberately creates no S3 log bucket and no Object Lock: the long-term S3 archive is PLAN B7.
+
+## 3.12 ECR image hardening (PLAN 0.13)
+
+This infrastructure check does not require an IdP. Both repositories must scan on push and reject tag overwrites:
+
+```bash
+REPO_NAMES=$(aws cloudformation describe-stack-resources \
+  --stack-name ClaudeGatewayBuildMachineStack \
+  --query 'StackResources[?ResourceType==`AWS::ECR::Repository`].PhysicalResourceId' \
+  --output text --region <your-region>)
+
+aws ecr describe-repositories \
+  --repository-names $REPO_NAMES \
+  --query 'repositories[].{Name:repositoryName,ScanOnPush:imageScanningConfiguration.scanOnPush,TagMutability:imageTagMutability}' \
+  --output table --region <your-region>
+```
+
+Expect both repositories to report `ScanOnPush: True` and `TagMutability: IMMUTABLE`.
+
+The build-machine stack outputs must be digest references, not tags:
+
+```bash
+aws cloudformation describe-stacks \
+  --stack-name ClaudeGatewayBuildMachineStack \
+  --query 'Stacks[0].Outputs[?OutputKey==`GatewayImageUri` || OutputKey==`AdminConsoleImageUri`].{Image:OutputKey,Uri:OutputValue}' \
+  --output table --region <your-region>
+```
+
+Then confirm the running task definitions use the same form. Find the latest gateway and console task definitions:
+
+```bash
+aws ecs list-task-definitions \
+  --family-prefix default-claudegatewaystack-gateway \
+  --sort DESC \
+  --query 'taskDefinitionArns[0]' --output text --region <your-region>
+aws ecs list-task-definitions \
+  --family-prefix default-claudegatewayadminconsolestack-console \
+  --sort DESC \
+  --query 'taskDefinitionArns[0]' --output text --region <your-region>
+```
+
+For each returned task-definition ARN:
+
+```bash
+aws ecs describe-task-definition \
+  --task-definition <task-definition-arn> \
+  --query 'taskDefinition.containerDefinitions[0].image' \
+  --output text --region <your-region>
+```
+
+Both images must end in `@sha256:<64 hex characters>`. The admin console's model-access updates pass the gateway's current image string through unchanged, so a model change preserves the digest rather than reverting to a tag.

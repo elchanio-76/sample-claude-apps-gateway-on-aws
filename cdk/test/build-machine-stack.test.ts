@@ -83,13 +83,17 @@ describe('BuildMachineStack', () => {
     });
   });
 
-  test('creates ECR repositories for both images with scan-on-push', () => {
-    template.resourceCountIs('AWS::ECR::Repository', 2);
-    template.hasResourceProperties('AWS::ECR::Repository', {
-      ImageScanningConfiguration: {
+  test('creates ECR repositories with scan-on-push and immutable tags', () => {
+    const repositories = Object.values(
+      template.findResources('AWS::ECR::Repository'),
+    );
+    expect(repositories).toHaveLength(2);
+    for (const repository of repositories) {
+      expect(repository.Properties.ImageScanningConfiguration).toEqual({
         ScanOnPush: true,
-      },
-    });
+      });
+      expect(repository.Properties.ImageTagMutability).toBe('IMMUTABLE');
+    }
   });
 
   test('creates the image-builder Lambda and custom resource', () => {
@@ -115,9 +119,32 @@ describe('BuildMachineStack', () => {
     expectLambdaFunctionsUseExplicitLogGroups(template);
   });
 
-  test('uses a source-addressed gateway image tag', () => {
+  test('uses source-addressed tags for both images', () => {
     template.hasResourceProperties('AWS::CloudFormation::CustomResource', {
       gatewayImageTag: Match.stringLikeRegexp('^gateway-[a-f0-9]{64}$'),
+      adminConsoleImageTag: Match.stringLikeRegexp('^console-[a-f0-9]{64}$'),
+    });
+  });
+
+  test('resolves digest image URIs for both images', () => {
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Code: {
+        ZipFile: Match.stringLikeRegexp('aws ecr describe-images'),
+      },
+    });
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Code: {
+        ZipFile: Match.stringLikeRegexp('GATEWAY_DIGEST='),
+      },
+    });
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Code: {
+        ZipFile: Match.stringLikeRegexp('ADMIN_CONSOLE_DIGEST='),
+      },
+    });
+    template.hasResourceProperties('AWS::CloudFormation::CustomResource', {
+      gatewayRepoName: Match.anyValue(),
+      adminConsoleRepoName: Match.anyValue(),
     });
   });
 });

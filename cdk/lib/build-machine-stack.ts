@@ -80,13 +80,20 @@ export class BuildMachineStack extends cdk.Stack {
       path: path.join(__dirname, '..', '..', 'admin-console'),
     });
 
+    // PLAN 0.13: both repositories scan on push and use immutable tags.
+    // Immutability is what makes a digest reference meaningful: a tag can
+    // never be repointed at different image content after a task has been
+    // deployed from it. The build therefore uses source-addressed tags
+    // and must skip a tag that already exists instead of pushing twice.
     const gatewayRepo = new ecr.Repository(this, 'GatewayRepository', {
       imageScanOnPush: true,
+      imageTagMutability: ecr.TagMutability.IMMUTABLE,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       emptyOnDelete: true,
     });
     const adminConsoleRepo = new ecr.Repository(this, 'AdminConsoleRepository', {
       imageScanOnPush: true,
+      imageTagMutability: ecr.TagMutability.IMMUTABLE,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
       emptyOnDelete: true,
     });
@@ -159,11 +166,15 @@ export class BuildMachineStack extends cdk.Stack {
     // ssm:SendCommand (not SSH -- there is no key pair on this instance),
     // polling until the command finishes. The instance is terminated in a
     // finally block on both success and failure. Both image URIs come back
-    // as Custom Resource output data. The gateway URI uses a
-    // source-addressed tag: passing an unchanged `repo:latest` to
-    // GatewayStack would not make CloudFormation roll the ECS service.
-    // The console keeps its existing tag until 0.13 moves both images to
-    // digest references.
+    // as Custom Resource output data.
+    //
+    // PLAN 0.13: both tags are source-addressed and both repositories are
+    // immutable. The build skips a tag that already exists in ECR rather
+    // than failing on the immutable re-push, and returns each image as
+    // `repository@sha256:...`. ECS therefore deploys the exact image the
+    // build produced, even if a tag is later deleted or a repository is
+    // recreated, and a source change produces a new digest that rolls the
+    // Express service.
     const builderFunction = new lambda.Function(this, 'ImageBuilderFunction', {
       runtime: lambda.Runtime.NODEJS_26_X,
       handler: 'index.handler',
@@ -295,7 +306,9 @@ export class BuildMachineStack extends cdk.Stack {
             region, accountId,
             gatewaySourceBucket, gatewaySourceKey,
             adminConsoleSourceBucket, adminConsoleSourceKey,
-            gatewayRepoUri, adminConsoleRepoUri, gatewayImageTag,
+            gatewayRepoUri, adminConsoleRepoUri,
+            gatewayRepoName, adminConsoleRepoName,
+            gatewayImageTag, adminConsoleImageTag,
           } = event.ResourceProperties;
 
           // The instance is not a CloudFormation resource, so stack
@@ -315,9 +328,21 @@ export class BuildMachineStack extends cdk.Stack {
 
             const ecrHost = \`\${accountId}.dkr.ecr.\${region}.amazonaws.com\`;
             const gatewayTag = \`\${gatewayRepoUri}:\${gatewayImageTag}\`;
-            const consoleTag = \`\${adminConsoleRepoUri}:latest\`;
+            const consoleTag = \`\${adminConsoleRepoUri}:\${adminConsoleImageTag}\`;
 
-            await runCommand(instanceId, [
+            // ECR tags are immutable (PLAN 0.13). Resolve an existing
+            // source-addressed tag first so a redeploy with unchanged
+            // sources skips the build/push instead of failing on the
+            // immutable re-push. When the source changed, the tag is new,
+            // the lookup returns nothing, and the image is built and
+            // pushed before the same lookup resolves its digest.
+            const digestCommand = (repositoryName, imageTag) =>
+              'aws ecr describe-images --region ' + region +
+              ' --repository-name ' + repositoryName +
+              ' --image-ids imageTag=' + imageTag +
+              " --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true";
+
+            const output = await runCommand(instanceId, [
               'set -euxo pipefail',
               // Backstop for a Lambda timeout: if this function is killed
               // before its finally block can terminate the instance, the
@@ -347,15 +372,62 @@ export class BuildMachineStack extends cdk.Stack {
               'cd /home/ec2-user/build/gateway && unzip -o ../gateway.zip',
               'cd /home/ec2-user/build/admin-console && unzip -o ../admin-console.zip',
               \`aws ecr get-login-password --region \${region} | sudo docker login --username AWS --password-stdin \${ecrHost}\`,
-              \`sudo docker build -t \${gatewayTag} /home/ec2-user/build/gateway\`,
-              \`sudo docker push \${gatewayTag}\`,
-              \`sudo docker build -t \${consoleTag} /home/ec2-user/build/admin-console\`,
-              \`sudo docker push \${consoleTag}\`,
+              // Keep docker build/push output in files. SSM returns only
+              // the first 24,000 characters of stdout, so a verbose build
+              // would otherwise truncate the digest markers printed at
+              // the end. On failure, print the tail before exiting.
+              \`gateway_digest=$(\${digestCommand(gatewayRepoName, gatewayImageTag)})\`,
+              'if [ -z "$gateway_digest" ] || [ "$gateway_digest" = "None" ]; then',
+              \`  if ! sudo docker build -t \${gatewayTag} /home/ec2-user/build/gateway > /tmp/gateway-build.log 2>&1; then\`,
+              '    tail -n 50 /tmp/gateway-build.log',
+              '    exit 1',
+              '  fi',
+              \`  if ! sudo docker push \${gatewayTag} > /tmp/gateway-push.log 2>&1; then\`,
+              '    tail -n 50 /tmp/gateway-push.log',
+              '    exit 1',
+              '  fi',
+              \`  gateway_digest=$(\${digestCommand(gatewayRepoName, gatewayImageTag)})\`,
+              'fi',
+              'if [ -z "$gateway_digest" ] || [ "$gateway_digest" = "None" ]; then',
+              '  echo "Failed to resolve gateway image digest" >&2',
+              '  exit 1',
+              'fi',
+              \`console_digest=$(\${digestCommand(adminConsoleRepoName, adminConsoleImageTag)})\`,
+              'if [ -z "$console_digest" ] || [ "$console_digest" = "None" ]; then',
+              \`  if ! sudo docker build -t \${consoleTag} /home/ec2-user/build/admin-console > /tmp/console-build.log 2>&1; then\`,
+              '    tail -n 50 /tmp/console-build.log',
+              '    exit 1',
+              '  fi',
+              \`  if ! sudo docker push \${consoleTag} > /tmp/console-push.log 2>&1; then\`,
+              '    tail -n 50 /tmp/console-push.log',
+              '    exit 1',
+              '  fi',
+              \`  console_digest=$(\${digestCommand(adminConsoleRepoName, adminConsoleImageTag)})\`,
+              'fi',
+              'if [ -z "$console_digest" ] || [ "$console_digest" = "None" ]; then',
+              '  echo "Failed to resolve console image digest" >&2',
+              '  exit 1',
+              'fi',
+              'set +x',
+              'echo "GATEWAY_DIGEST=$gateway_digest"',
+              'echo "ADMIN_CONSOLE_DIGEST=$console_digest"',
             ]);
+
+            const gatewayDigest = output.match(/GATEWAY_DIGEST=(sha256:[a-f0-9]{64})/)?.[1];
+            const consoleDigest = output.match(/ADMIN_CONSOLE_DIGEST=(sha256:[a-f0-9]{64})/)?.[1];
+            if (!gatewayDigest || !consoleDigest) {
+              throw new Error(
+                'Could not resolve both image digests from the build output. Tail: ' +
+                output.slice(-1000),
+              );
+            }
 
             return {
               PhysicalResourceId: \`image-builder-\${stackName}\`,
-              Data: { GatewayImageUri: gatewayTag, AdminConsoleImageUri: consoleTag },
+              Data: {
+                GatewayImageUri: \`\${gatewayRepoUri}@\${gatewayDigest}\`,
+                AdminConsoleImageUri: \`\${adminConsoleRepoUri}@\${consoleDigest}\`,
+              },
             };
           } finally {
             // A termination failure must not turn a successful image push
@@ -415,7 +487,10 @@ export class BuildMachineStack extends cdk.Stack {
         adminConsoleSourceKey: adminConsoleSource.s3ObjectKey,
         gatewayRepoUri: gatewayRepo.repositoryUri,
         adminConsoleRepoUri: adminConsoleRepo.repositoryUri,
+        gatewayRepoName: gatewayRepo.repositoryName,
+        adminConsoleRepoName: adminConsoleRepo.repositoryName,
         gatewayImageTag: `gateway-${gatewaySource.assetHash}`,
+        adminConsoleImageTag: `console-${adminConsoleSource.assetHash}`,
       },
     });
 

@@ -13,7 +13,7 @@
 │   │   ├── egress-firewall-stack.ts # Optional Network Firewall, default-deny allowlists, symmetric routes, log group
 │   │   ├── database-stack.ts   # Hardened Aurora Serverless v2 (deletion protection, final snapshot, platform CMK, 35-day backups, 0.5 ACU min, Postgres log export) + postgres_url combiner
 │   │   ├── secrets-stack.ts    # Generated JWT/admin/session secrets + external Okta secret
-│   │   ├── build-machine-stack.ts # Lambda-launched private x86_64 EC2 image builder (no public IP) and ECR repos
+│   │   ├── build-machine-stack.ts # Lambda-launched private x86_64 EC2 image builder (no public IP), ECR repos (scan-on-push, immutable), digest image URIs
 │   │   ├── gateway-stack.ts    # Private gateway ECS Express service, IAM roles, URL fixer
 │   │   ├── admin-console-stack.ts # Private admin console ECS Express service, IAM, URL fixer
 │   │   ├── compliance.ts      # cdk-nag packs and documented suppressions

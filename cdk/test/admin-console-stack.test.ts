@@ -15,6 +15,10 @@ import {
 } from './helpers';
 
 describe('AdminConsoleStack', () => {
+  const consoleDigestImage =
+    '123456789012.dkr.ecr.us-east-2.amazonaws.com/admin-console@sha256:' +
+    'b'.repeat(64);
+
   const app = createTestApp();
   const fixture = new FixtureStack(app, 'Fixture');
   const stack = new AdminConsoleStack(app, 'AdminConsole', {
@@ -30,8 +34,7 @@ describe('AdminConsoleStack', () => {
     gatewayTaskDefinitionFamily: 'default-gateway',
     sessionSecret: fixture.consoleSessionSecret,
     auditKey: new kms.Key(fixture, 'AuditKey'),
-    adminConsoleImageUri:
-      '123456789012.dkr.ecr.us-east-2.amazonaws.com/admin-console:test',
+    adminConsoleImageUri: consoleDigestImage,
   });
   const template = Template.fromStack(stack);
 
@@ -53,8 +56,7 @@ describe('AdminConsoleStack', () => {
   test('passes the gateway endpoint and session secret to the container', () => {
     template.hasResourceProperties('AWS::ECS::ExpressGatewayService', {
       PrimaryContainer: Match.objectLike({
-        Image:
-          '123456789012.dkr.ecr.us-east-2.amazonaws.com/admin-console:test',
+        Image: consoleDigestImage,
         ContainerPort: 8080,
         Environment: Match.arrayWith([
           Match.objectLike({
@@ -70,6 +72,14 @@ describe('AdminConsoleStack', () => {
         Secrets: Match.arrayWith([
           Match.objectLike({ Name: 'SESSION_SECRET_KEY' }),
         ]),
+      }),
+    });
+  });
+
+  test('deploys the console image by digest', () => {
+    template.hasResourceProperties('AWS::ECS::ExpressGatewayService', {
+      PrimaryContainer: Match.objectLike({
+        Image: Match.stringLikeRegexp('@sha256:[a-f0-9]{64}$'),
       }),
     });
   });

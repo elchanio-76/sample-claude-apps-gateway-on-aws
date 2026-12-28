@@ -15,6 +15,10 @@ import {
 } from './helpers';
 
 describe('GatewayStack', () => {
+  const gatewayDigestImage =
+    '123456789012.dkr.ecr.us-east-2.amazonaws.com/gateway@sha256:' +
+    'a'.repeat(64);
+
   function synthesize(highAvailability?: boolean): Template {
     const app = createTestApp();
     const fixture = new FixtureStack(app, 'Fixture');
@@ -28,8 +32,7 @@ describe('GatewayStack', () => {
       adminOktaGroupName: 'claude-gateway-admins',
       secrets: fixture.secrets,
       auditKey: new kms.Key(fixture, 'AuditKey'),
-      gatewayImageUri:
-        '123456789012.dkr.ecr.us-east-2.amazonaws.com/gateway:test',
+      gatewayImageUri: gatewayDigestImage,
       onPremCidrs: ['10.20.0.0/16'],
       highAvailability,
     });
@@ -91,7 +94,7 @@ describe('GatewayStack', () => {
   test('passes OIDC, admin group, and model catalog configuration to the container', () => {
     template.hasResourceProperties('AWS::ECS::ExpressGatewayService', {
       PrimaryContainer: Match.objectLike({
-        Image: '123456789012.dkr.ecr.us-east-2.amazonaws.com/gateway:test',
+        Image: gatewayDigestImage,
         ContainerPort: 8080,
         Environment: Match.arrayWith([
           Match.objectLike({
@@ -114,6 +117,14 @@ describe('GatewayStack', () => {
           Match.objectLike({ Name: 'GATEWAY_POSTGRES_URL' }),
           Match.objectLike({ Name: 'GATEWAY_ADMIN_WRITE_KEY' }),
         ]),
+      }),
+    });
+  });
+
+  test('deploys the gateway image by digest', () => {
+    template.hasResourceProperties('AWS::ECS::ExpressGatewayService', {
+      PrimaryContainer: Match.objectLike({
+        Image: Match.stringLikeRegexp('@sha256:[a-f0-9]{64}$'),
       }),
     });
   });
