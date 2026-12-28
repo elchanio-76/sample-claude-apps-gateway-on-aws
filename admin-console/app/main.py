@@ -236,8 +236,9 @@ async def models_page(request: Request, error: str = "", success: str = ""):
     load_error = error or None
     catalog = []
     try:
-        # The full model catalog comes live from Amazon Bedrock, not a
-        # hardcoded list -- see app/gateway_models.py for the rationale.
+        # The model catalog comes live from Amazon Bedrock, filtered to
+        # models with an EU inference profile -- see
+        # app/gateway_models.py for the rationale.
         # Each entry is marked with whether it's currently in the gateway's
         # AVAILABLE_MODELS_RAW, read from the live ECS service config.
         catalog = get_catalog_with_state()

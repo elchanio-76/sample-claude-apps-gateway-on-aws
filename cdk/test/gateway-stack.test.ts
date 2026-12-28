@@ -16,7 +16,7 @@ import {
 
 describe('GatewayStack', () => {
   const gatewayDigestImage =
-    '123456789012.dkr.ecr.us-east-2.amazonaws.com/gateway@sha256:' +
+    '123456789012.dkr.ecr.eu-central-1.amazonaws.com/gateway@sha256:' +
     'a'.repeat(64);
 
   function synthesize(highAvailability?: boolean): Template {
@@ -129,31 +129,81 @@ describe('GatewayStack', () => {
     });
   });
 
-  test('grants the task role Bedrock invocation on US cross-region profiles', () => {
-    // PLAN.md 0.14 replaces these with EU-only resources and explicit denies.
-    template.hasResourceProperties('AWS::IAM::Policy', {
-      PolicyDocument: {
-        Statement: Match.arrayWith([
-          Match.objectLike({
-            Effect: 'Allow',
-            Action: [
-              'bedrock:InvokeModel',
-              'bedrock:InvokeModelWithResponseStream',
-            ],
-            Resource: Match.arrayWith([
-              Match.objectLike({
-                'Fn::Join': Match.arrayEquals([
-                  '',
-                  Match.arrayWith([
-                    Match.stringLikeRegexp('inference-profile/us.anthropic'),
-                  ]),
-                ]),
-              }),
-            ]),
-          }),
-        ]),
-      },
-    });
+  function policyStatements(): any[] {
+    const policies = template.findResources('AWS::IAM::Policy');
+    return Object.values(policies).flatMap(
+      (policy) => policy.Properties.PolicyDocument.Statement as any[],
+    );
+  }
+
+  test('allows Bedrock invocation only on EU inference profiles and EU foundation models', () => {
+    const allows = policyStatements().filter(
+      (statement) =>
+        statement.Effect === 'Allow' &&
+        JSON.stringify(statement.Action).includes('bedrock:InvokeModel'),
+    );
+    expect(allows.length).toBeGreaterThan(0);
+
+    const allowJson = JSON.stringify(allows);
+    // PLAN 0.14: no US, APAC, global or other non-EU profile in an Allow.
+    expect(allowJson).not.toMatch(
+      /inference-profile\/(us|apac|global|jp|au|in)\./,
+    );
+    expect(allowJson).not.toMatch(/:global:/);
+    expect(allowJson).toContain('inference-profile/eu.anthropic.');
+    expect(allowJson).toContain(
+      ':bedrock:eu-*::foundation-model/anthropic.',
+    );
+    expect(allowJson).toContain('application-inference-profile/');
+
+    // Application inference profiles are home-region only; a profile in
+    // another region could route outside the EU.
+    const customProfiles = allows.find(
+      (statement) => statement.Sid === 'BedrockInvokeCustomInferenceProfiles',
+    );
+    expect(customProfiles).toBeDefined();
+    const customJson = JSON.stringify(customProfiles.Resource);
+    expect(customJson).not.toContain(':bedrock:*:');
+    expect(customJson).toContain('application-inference-profile/*');
+  });
+
+  test('explicitly denies non-EU inference profiles and foundation models', () => {
+    const statements = policyStatements();
+
+    const profileDeny = statements.find(
+      (statement) => statement.Sid === 'DenyNonEuInferenceProfiles',
+    );
+    expect(profileDeny).toBeDefined();
+    expect(profileDeny.Effect).toBe('Deny');
+    const profileDenyJson = JSON.stringify(profileDeny.Resource);
+    for (const prefix of ['us.', 'apac.', 'global.', 'jp.', 'au.', 'in.']) {
+      expect(profileDenyJson).toContain(`inference-profile/${prefix}`);
+    }
+    expect(profileDenyJson).not.toContain('inference-profile/eu.');
+
+    const foundationModelDeny = statements.find(
+      (statement) => statement.Sid === 'DenyNonEuFoundationModels',
+    );
+    expect(foundationModelDeny).toBeDefined();
+    expect(foundationModelDeny.Effect).toBe('Deny');
+    const foundationModelDenyJson = JSON.stringify(
+      foundationModelDeny.Resource,
+    );
+    for (const regionPrefix of [
+      'us-*',
+      'ap-*',
+      'ca-*',
+      'sa-*',
+      'me-*',
+      'af-*',
+    ]) {
+      expect(foundationModelDenyJson).toContain(
+        `:bedrock:${regionPrefix}::foundation-model/anthropic.`,
+      );
+    }
+    expect(foundationModelDenyJson).not.toContain(
+      ':bedrock:eu-*::foundation-model',
+    );
   });
 
   test('keeps gateway audit logs for 400 days with the audit key', () => {

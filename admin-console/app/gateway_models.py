@@ -4,10 +4,16 @@ Model catalog management for the Claude apps gateway.
 Design (see model-access-design-recollection.md for the full history of how
 this was arrived at):
 
-  - The full model catalog is read live from Amazon Bedrock
-    (bedrock:ListFoundationModels), not a hardcoded list. This is the
-    authoritative source for "what models exist" -- Bedrock is the upstream
-    the gateway routes to, so it's the correct place to ask.
+  - The model catalog is read live from Amazon Bedrock, not a hardcoded
+    list. It is the intersection of the foundation models Bedrock exposes
+    (bedrock:ListFoundationModels) and the models that have an EU
+    system-defined inference profile (bedrock:ListInferenceProfiles,
+    eu.anthropic.*). PLAN 0.14 turns off auto_include_builtin_models and
+    maps each offered model explicitly to its EU profile in gateway.yaml,
+    so a model without an EU profile cannot be routed and must not appear
+    here. New models show up automatically once Bedrock publishes their
+    EU profile; add the matching models: entry to gateway.yaml before
+    enabling one.
 
   - Which of those models the gateway currently allows is read from the
     gateway's live ECS configuration: the AVAILABLE_MODELS_RAW environment
@@ -80,6 +86,10 @@ class CatalogModel:
 
 # ---- Bedrock catalog ----
 
+# gateway.yaml maps each gateway ID to this prefix explicitly (PLAN 0.14).
+EU_INFERENCE_PROFILE_PREFIX = "eu.anthropic."
+
+
 def _bedrock_id_to_gateway_id(bedrock_id: str) -> str:
     """Convert a Bedrock model ID to the short canonical gateway form.
 
@@ -99,12 +109,42 @@ def _bedrock_id_to_gateway_id(bedrock_id: str) -> str:
     return s
 
 
+def _list_eu_inference_profile_gateway_ids() -> set[str]:
+    """Gateway-canonical IDs of models with an EU system-defined
+    cross-region inference profile in this region.
+
+    PLAN 0.14 turns off auto_include_builtin_models and maps each model
+    explicitly to eu.anthropic.* in gateway.yaml. A model without an EU
+    profile cannot be routed by the gateway, so the admin catalog must not
+    offer it. list_inference_profiles is the authoritative source for
+    which EU profiles exist here, so newer models appear automatically
+    once Bedrock publishes their EU profile.
+    """
+    try:
+        paginator = _bedrock_client().get_paginator("list_inference_profiles")
+        profile_ids = [
+            profile["inferenceProfileId"]
+            for page in paginator.paginate(typeEquals="SYSTEM_DEFINED")
+            for profile in page.get("inferenceProfileSummaries", [])
+        ]
+    except Exception as e:  # noqa: BLE001
+        raise GatewayModelsError(
+            f"Could not list Bedrock inference profiles: {e}"
+        ) from e
+
+    return {
+        _bedrock_id_to_gateway_id(profile_id[len(EU_INFERENCE_PROFILE_PREFIX):])
+        for profile_id in profile_ids
+        if profile_id.startswith(EU_INFERENCE_PROFILE_PREFIX)
+    }
+
+
 def _list_bedrock_catalog() -> list[dict]:
-    """Raw Bedrock catalog: Anthropic, text-output, inference-profile-capable
-    models only (that's what auto_include_builtin_models routes through).
-    Deduplicates dated variants onto their short gateway ID, preferring the
-    ACTIVE lifecycle entry when both a dated and undated form resolve the
-    same gateway_id."""
+    """Raw Bedrock catalog: Anthropic, text-output models that have an EU
+    cross-region inference profile. Deduplicates dated variants onto their
+    short gateway ID, preferring the ACTIVE lifecycle entry when both a
+    dated and undated form resolve the same gateway_id."""
+    eu_gateway_ids = _list_eu_inference_profile_gateway_ids()
     try:
         resp = _bedrock_client().list_foundation_models(
             byProvider="Anthropic",
@@ -119,6 +159,8 @@ def _list_bedrock_catalog() -> list[dict]:
             continue
         bedrock_id = m["modelId"]
         gateway_id = _bedrock_id_to_gateway_id(bedrock_id)
+        if gateway_id not in eu_gateway_ids:
+            continue
         status = m.get("modelLifecycle", {}).get("status", "ACTIVE")
         entry = {
             "gateway_id": gateway_id,

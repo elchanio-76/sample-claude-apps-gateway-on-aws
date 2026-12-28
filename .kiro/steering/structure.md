@@ -27,7 +27,7 @@
 │   └── tsconfig.json           # Strict TypeScript settings
 ├── gateway/
 │   ├── Dockerfile              # Verified claude binary download, x86_64 image
-│   ├── gateway.yaml            # Gateway config with ${ENV_VAR} placeholders
+│   ├── gateway.yaml            # Gateway config; explicit eu.anthropic.* model mappings
 │   └── entrypoint.sh           # sed-substitutes AVAILABLE_MODELS_RAW, then execs claude gateway
 ├── admin-console/
 │   ├── app/
@@ -55,6 +55,6 @@
 - `KeysStack` owns the KMS keys and their policies. Its audit-key CloudWatch Logs grant is scoped to the exact log-group ARNs named in `log-group-names.ts`; extend `auditLogGroupNames` in `bin/app.ts` when C6 adds the OTEL log group. The RDS PostgreSQL export group is the one ArnLike pattern because RDS generates its cluster suffix. Never add gateway or console roles to the `prompt-data` key policy. `ConnectivityStack` uses the `platform` key for PSK secrets and the `audit` key for the 400-day S2S tunnel log group. `EgressFirewallStack` uses the `audit` key for its 400-day firewall log group. PLAN 0.12 attaches the `audit` key to the gateway/console log groups (400 days), every Lambda log group (90 days), and the RDS PostgreSQL export log group (400 days via a Logs API custom resource); stable-named groups use `RETAIN_ON_UPDATE_OR_DELETE` so teardown retains them while a failed first create can still roll back.
 - Gateway runtime behavior belongs in `gateway/gateway.yaml` and `entrypoint.sh`; admin console behavior belongs in the Python modules, not in CDK. CDK should supply environment variables, secrets, IAM, and service shape.
 - The admin console's `main.py` owns HTTP routes. Put external calls in `gateway_client.py` and AWS-side model/ECS logic in `gateway_models.py`, keeping route handlers thin.
-- Gateway YAML `${VAR}` expansion only works for scalar positions. `availableModels` is a list, so `entrypoint.sh` performs the shell-level `AVAILABLE_MODELS_RAW` substitution into `/tmp/gateway-resolved.yaml`. Preserve this mechanism when editing model-access behavior.
+- Gateway YAML `${VAR}` expansion only works for scalar positions. `availableModels` is a list, so `entrypoint.sh` performs the shell-level `AVAILABLE_MODELS_RAW` substitution into `/tmp/gateway-resolved.yaml`. Preserve this mechanism when editing model-access behavior. PLAN 0.14 sets `auto_include_builtin_models: false` and maps each offered model to its `eu.anthropic.*` profile in the `models:` block; keep that block, `AVAILABLE_MODELS_RAW`, and the console's EU-profile filtering in sync.
 - Images are built on the build-machine stack, not with CDK `DockerImageAsset`. The image-builder Lambda launches the build instance in the dedicated `build` subnet pair with public IP assignment disabled and terminates it when the build finishes; the stack has no long-lived EC2 instance. Changing Dockerfiles affects what that instance builds; verify image architecture and boot behavior. With `egressFirewall=true`, that subnet pair is also the source scope of the firewall's build-only allowlist.
 - `cdk/cdk.out/`, `cdk/cdk.context.json`, Python caches/virtualenvs, and generated VPN/certificate files are local artifacts. `SPEC.md` and `docs/trying-out-a-deployed-gateway.md` are intentionally untracked.

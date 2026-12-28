@@ -17,7 +17,7 @@ Every action here — create or delete — is a direct call to the gateway's own
 
 ## Model access
 
-**Models** (`/models`) shows the full, live Anthropic model catalog from Amazon Bedrock for your region — not a hardcoded list — each one marked as currently enabled or disabled on your gateway.
+**Models** (`/models`) shows the live Anthropic models that have an `eu.anthropic.*` inference profile in the home region — not a hardcoded list — each one marked as currently enabled or disabled on your gateway. The console intersects Bedrock's foundation-model catalog with its system-defined inference profiles (`bedrock:ListInferenceProfiles`), so it cannot offer a model the gateway has no EU route for. PLAN 0.14 turns off `auto_include_builtin_models`; the gateway maps the three default models to EU profiles explicitly. To offer a newer model, add its `models:` entry to `gateway/gateway.yaml` (an image rebuild) and then enable it here. See [06-custom-inference-profile.md](06-custom-inference-profile.md).
 
 Select the models you want available to developers and click **Apply changes**. This is a deliberate batch action, not a per-model instant toggle: applying a change triggers a real gateway redeployment (a new ECS task with the updated environment variable), so batching multiple selections into one apply avoids multiple unnecessary redeploys. The page shows "Applying..." while the new task starts and the old one drains, then flips to "Active" once settled (usually under two minutes).
 

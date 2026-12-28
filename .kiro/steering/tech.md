@@ -3,6 +3,7 @@
 ## Stack
 
 - **Infrastructure**: AWS CDK v2 in TypeScript (`aws-cdk-lib` 2.279.0, CDK CLI 2.1151.0), strict TypeScript, CommonJS, target ES2022. App-owned Lambda handlers run on Node.js 26; custom-resource handlers are bundled with `NodejsFunction`/esbuild. CDK provider-framework functions use the CDK-selected runtime (Node.js 24 in the current synth).
+- **Home region**: every stack deploys to one EU region, default `eu-central-1`, resolved by `cdk/lib/home-region.ts` from the `region` context. Any non-`eu-*` value fails before synth. PLAN 0.14 pins gateway inference to `eu.anthropic.*` profiles and EU foundation-model ARNs, with explicit IAM denies for non-EU profiles and foundation models; all logs and buckets stay in the home region.
 - **AWS services**: ECS Express Mode (`CfnExpressGatewayService` L1), Fargate, Aurora Serverless v2 PostgreSQL 16.16, Secrets Manager, KMS, ECR, EC2, Site-to-Site VPN, Transit Gateway, Route 53 Resolver (optional inbound), ACM, CloudWatch Logs/alarms, Bedrock, AWS Network Firewall (optional, off by default), and Lambda-backed custom resources.
 - **Encryption keys**: `KeysStack` creates the `platform`, `audit` and `prompt-data` customer-managed KMS keys with automatic rotation and RETAIN. The audit key grants CloudWatch Logs use only for the intended log-group ARNs; the prompt-data key has no gateway or console decrypt grant. PLAN 0.9 attaches the `platform` key to Aurora storage; the Secrets Manager and ECR attachments follow in later steps. PLAN 0.12 attaches the `audit` key to the gateway, console, Lambda, VPN tunnel, optional firewall and RDS PostgreSQL log groups. Gateway/console/VPN/firewall/RDS logs are kept 400 days, Lambda logs 90 days, and stable-named groups use `RETAIN_ON_UPDATE_OR_DELETE` so teardown retains them while a failed first create can still roll back.
 - **VPC endpoints**: `NetworkStack` creates private-DNS interface endpoints in every private subnet for STS, CloudWatch Logs, CloudWatch monitoring, ECR API/Docker, KMS, SSM, ECS, Bedrock runtime/control plane and Secrets Manager, plus an S3 gateway endpoint on all private route tables. NAT still carries IdP and release-site traffic and any API without an endpoint. With `egressFirewall=true`, the workload subnets are isolated and route default traffic to Network Firewall endpoints in dedicated firewall subnets; the firewall subnets route to NAT.
@@ -28,12 +29,14 @@ npx tsc --noEmit       # required pre-PR type check
 npx cdk synth \
   -c oidcIssuer=https://example.okta.com \
   -c oidcClientId=placeholder \
-  -c oidcClientSecretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:okta-client-secret-AbCdEf \
+  -c region=eu-central-1 \
+  -c oidcClientSecretArn=arn:aws:secretsmanager:eu-central-1:123456789012:secret:okta-client-secret-AbCdEf \
   -c connectivity=s2s-vpn \
   -c customerGatewayIp=203.0.113.10 \
   -c customerGatewayAsn=65000 \
   -c onPremCidrs=10.20.0.0/16,10.30.0.0/16
 npx cdk deploy --all \
+  -c region=eu-central-1 \
   -c oidcIssuer=https://your-org.okta.com \
   -c oidcClientId=0oaXXXXXXXXXXXXXXXXX \
   -c oidcClientSecretArn=<ARN of the pre-created Okta client secret> \
@@ -44,7 +47,7 @@ npx cdk deploy --all \
   -c onPremCidrs=10.20.0.0/16,10.30.0.0/16
 ```
 
-`npm test` runs the Jest assertion suite in `cdk/test/` (one file per stack, no snapshots). `oidcIssuer`, `oidcClientId`, and `oidcClientSecretArn` are required at synth/deploy time. The Okta client secret is created in Secrets Manager beforehand and only its ARN is passed, so the value never enters `cdk.context.json` or the synthesized template; the legacy plaintext `oidcClientSecret` context key is rejected. `connectivity` defaults to `s2s-vpn`, which additionally requires `customerGatewayIp`, `customerGatewayAsn` (unless `staticRoutes=true`) and `onPremCidrs`; use `connectivity=tgw` with `transitGatewayId` or `connectivity=none` for customer-managed networking. `egressFirewall` defaults to `false`; set it to `true` to create the optional Network Firewall stack, and use `egressFirewallAdditionalDomains` for extra IdP/proxy hostnames. Context values are written to `cdk.context.json`; do not commit real secrets there.
+`npm test` runs the Jest assertion suite in `cdk/test/` (one file per stack, no snapshots). `region` defaults to `eu-central-1` and must be an `eu-*` region; any other value fails at synth. `oidcIssuer`, `oidcClientId`, and `oidcClientSecretArn` are required at synth/deploy time. The Okta client secret is created in Secrets Manager beforehand and only its ARN is passed, so the value never enters `cdk.context.json` or the synthesized template; the legacy plaintext `oidcClientSecret` context key is rejected. `connectivity` defaults to `s2s-vpn`, which additionally requires `customerGatewayIp`, `customerGatewayAsn` (unless `staticRoutes=true`) and `onPremCidrs`; use `connectivity=tgw` with `transitGatewayId` or `connectivity=none` for customer-managed networking. `egressFirewall` defaults to `false`; set it to `true` to create the optional Network Firewall stack, and use `egressFirewallAdditionalDomains` for extra IdP/proxy hostnames. Context values are written to `cdk.context.json`; do not commit real secrets there.
 
 The opt-in emulator test exercises the Network Firewall control plane without deploying the gateway. Start AWS Emulator, source `~/.aws/emulator/9297.env`, then run `AWS_EMULATOR=1 NODE_EXTRA_CA_CERTS=$HOME/.aws/emulator/9297/ca.pem npx jest test/emulator-egress-firewall.test.ts --runInBand` from `cdk/`. Without `AWS_EMULATOR=1`, that file is skipped by `npm test`. The emulator cannot verify packet filtering or IAM enforcement; keep the live checks in `docs/03-verify.md` for those.
 
@@ -62,7 +65,7 @@ Container validation follows `CONTRIBUTING.md`: build the changed image, run it,
 ## Code conventions
 
 - **TypeScript**: 2-space indent, single quotes, semicolons. Export one stack class per `cdk/lib/*-stack.ts`, define a `readonly` props interface extending `cdk.StackProps`, and expose cross-stack values as `public readonly` fields. Wire stacks with direct construct references in `bin/app.ts`, not SSM parameters or CloudFormation exports.
-- **CDK naming and IAM**: let CDK/CloudFormation generate physical names. Use `cdk.Aws.PARTITION`, `cdk.Aws.REGION`, and `cdk.Aws.ACCOUNT_ID` instead of hardcoded ARN fragments. Scope task-role permissions to the required Bedrock resources and use grant methods for secret access.
+- **CDK naming and IAM**: let CDK/CloudFormation generate physical names. Use `cdk.Aws.PARTITION`, `cdk.Aws.REGION`, and `cdk.Aws.ACCOUNT_ID` instead of hardcoded ARN fragments. Scope task-role permissions to the required Bedrock resources and use grant methods for secret access. The gateway task role allows only `eu.anthropic.*` inference profiles, `eu-*` foundation models, and home-region application inference profiles, with explicit denies for non-EU profiles/foundation models (PLAN 0.14).
 - **Secrets**: never concatenate secret values into templates with `unsafeUnwrap()`. The database stack demonstrates the approved pattern: a Lambda custom resource reads the RDS-managed secret and writes the derived `postgres_url` directly to Secrets Manager. Use `SecretValue` for external secret inputs.
 - **Custom resources**: use them where values only exist after resource creation, such as the ECS Express endpoint URL fixers. Keep substantial handler logic in `cdk/lib/lambda/*.ts`; reserve `Code.fromInline` for small self-contained handlers. `CfnExpressGatewayService.attrEndpoint` already includes `https://`; pass it verbatim to URL environment variables, custom-resource properties, and outputs rather than constructing `https://${...}`.
 - **Comments**: explain why a design exists, including operational gotchas and failed alternatives. Do not replace these comments with terse restatements of the code.

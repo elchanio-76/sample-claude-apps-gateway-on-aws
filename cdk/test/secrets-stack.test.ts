@@ -4,7 +4,7 @@ import { FixtureStack, TEST_ENV, createTestApp } from './helpers';
 
 describe('SecretsStack', () => {
   const oidcClientSecretArn =
-    'arn:aws:secretsmanager:us-east-2:123456789012:secret:okta-client-secret-AbCdEf';
+    'arn:aws:secretsmanager:eu-central-1:123456789012:secret:okta-client-secret-AbCdEf';
   const app = createTestApp();
   const fixture = new FixtureStack(app, 'Fixture');
   const stack = new SecretsStack(app, 'Secrets', {

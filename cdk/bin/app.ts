@@ -22,6 +22,7 @@ import {
 } from '../lib/connectivity-stack';
 import { applyComplianceChecks, applyComplianceSuppressions } from '../lib/compliance';
 import { EgressFirewallStack } from '../lib/egress-firewall-stack';
+import { resolveHomeRegion } from '../lib/home-region';
 
 const app = new cdk.App();
 
@@ -30,9 +31,13 @@ const app = new cdk.App();
 // admin console). All stacks deploy into the same account and region, so
 // they are wired together with direct construct references rather than
 // cross-stack SSM parameters or exports -- simpler to read and to tear down.
+//
+// PLAN 0.14: the home region is an EU region and is a deployment invariant.
+// Bedrock is restricted to eu.anthropic.* inference profiles, so a non-EU
+// home region is rejected before any stack is synthesized.
 const env = {
   account: process.env.CDK_DEFAULT_ACCOUNT,
-  region: process.env.CDK_DEFAULT_REGION,
+  region: resolveHomeRegion(app),
 };
 
 // Required application configuration, supplied via CDK context (cdk.json,

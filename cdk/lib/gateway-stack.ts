@@ -121,29 +121,78 @@ export class GatewayStack extends cdk.Stack {
       assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
       description: 'What the gateway process itself can call: Bedrock model invocation only',
     });
+    const bedrockInvokeActions = [
+      'bedrock:InvokeModel',
+      'bedrock:InvokeModelWithResponseStream',
+    ];
+    const euInferenceProfileArn =
+      `arn:${cdk.Aws.PARTITION}:bedrock:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:inference-profile/eu.anthropic.*`;
+    const euFoundationModelArn =
+      `arn:${cdk.Aws.PARTITION}:bedrock:eu-*::foundation-model/anthropic.*`;
+    const applicationInferenceProfileArn =
+      `arn:${cdk.Aws.PARTITION}:bedrock:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:application-inference-profile/*`;
+
+    // PLAN 0.14 (Q3): EU data residency. The only inference profiles the
+    // gateway may invoke are the EU cross-region profiles, and the only
+    // foundation models are those in EU regions. The inference-profile
+    // ARN is account/region-scoped; the foundation-model ARN uses the
+    // eu-* region wildcard because an EU cross-region profile can route
+    // to any destination region in the EU geo (see the model cards).
     taskRole.addToPolicy(new iam.PolicyStatement({
-      sid: 'BedrockInvokeClaudeModels',
-      actions: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'],
-      resources: [
-        `arn:${cdk.Aws.PARTITION}:bedrock:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:inference-profile/us.anthropic.*`,
-        `arn:${cdk.Aws.PARTITION}:bedrock:*::foundation-model/anthropic.*`,
-      ],
+      sid: 'BedrockInvokeEuClaudeModels',
+      actions: bedrockInvokeActions,
+      resources: [euInferenceProfileArn, euFoundationModelArn],
     }));
-    // Covers any custom Bedrock inference profile you add to gateway.yaml's
-    // optional models: block (see docs/06-custom-inference-profile.md) --
-    // most commonly an application inference profile created for cost
-    // allocation, provisioned throughput, or a guardrail. Scoped to any
-    // region (application inference profiles aren't region-restricted the
-    // way the account is) but only this account's own profiles, using
-    // cdk.Aws.ACCOUNT_ID rather than a hardcoded ID so this grant needs no
-    // changes when you add, remove, or point a model at a different
-    // profile in gateway.yaml -- only the YAML changes; IAM doesn't.
+    // Application inference profiles created for cost allocation,
+    // provisioned throughput, or guardrails (docs/06). Scoped to this
+    // account and the home region: an application inference profile in
+    // another region could route outside the EU, so it is deliberately
+    // not covered. Adding a models: entry in gateway.yaml needs no IAM
+    // change as long as its profile lives in the home region.
     taskRole.addToPolicy(new iam.PolicyStatement({
       sid: 'BedrockInvokeCustomInferenceProfiles',
-      actions: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream'],
+      actions: bedrockInvokeActions,
+      resources: [applicationInferenceProfileArn, euFoundationModelArn],
+    }));
+
+    // Defense in depth for Q3. The Allow statements above are already
+    // EU-only, but these explicit Denies stop a later edit that widens an
+    // Allow to `inference-profile/*` or `foundation-model/*` from
+    // silently re-enabling US, APAC, global, or any other non-EU
+    // inference path. Deny always wins over Allow.
+    taskRole.addToPolicy(new iam.PolicyStatement({
+      sid: 'DenyNonEuInferenceProfiles',
+      effect: iam.Effect.DENY,
+      actions: bedrockInvokeActions,
       resources: [
-        `arn:${cdk.Aws.PARTITION}:bedrock:*:${cdk.Aws.ACCOUNT_ID}:application-inference-profile/*`,
-        `arn:${cdk.Aws.PARTITION}:bedrock:*::foundation-model/anthropic.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:*:${cdk.Aws.ACCOUNT_ID}:inference-profile/us.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:*:${cdk.Aws.ACCOUNT_ID}:inference-profile/apac.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:*:${cdk.Aws.ACCOUNT_ID}:inference-profile/global.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:*:${cdk.Aws.ACCOUNT_ID}:inference-profile/jp.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:*:${cdk.Aws.ACCOUNT_ID}:inference-profile/au.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:*:${cdk.Aws.ACCOUNT_ID}:inference-profile/in.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:*:${cdk.Aws.ACCOUNT_ID}:inference-profile/us-gov.*`,
+      ],
+    }));
+    // A cross-region profile authorizes each destination foundation-model
+    // ARN separately, so non-EU destinations are denied by region family.
+    // These are explicit resource patterns rather than a StringNotLike
+    // condition on aws:ResourceArn: a negated condition with an absent
+    // key evaluates to true, which could turn this into a blanket deny.
+    taskRole.addToPolicy(new iam.PolicyStatement({
+      sid: 'DenyNonEuFoundationModels',
+      effect: iam.Effect.DENY,
+      actions: bedrockInvokeActions,
+      resources: [
+        `arn:${cdk.Aws.PARTITION}:bedrock:us-*::foundation-model/anthropic.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:ap-*::foundation-model/anthropic.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:ca-*::foundation-model/anthropic.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:sa-*::foundation-model/anthropic.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:mx-*::foundation-model/anthropic.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:il-*::foundation-model/anthropic.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:me-*::foundation-model/anthropic.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:af-*::foundation-model/anthropic.*`,
+        `arn:${cdk.Aws.PARTITION}:bedrock:us-gov-*::foundation-model/anthropic.*`,
       ],
     }));
 
@@ -260,9 +309,12 @@ export class GatewayStack extends cdk.Stack {
           { name: 'OIDC_CLIENT_ID', value: props.oidcClientId },
           { name: 'ADMIN_OKTA_GROUP_NAME', value: props.adminOktaGroupName },
           { name: 'AWS_REGION', value: cdk.Aws.REGION },
-          // All three catalog models enabled by default. Change this list
-          // via the admin console's "Available models" page after deploy --
-          // no image rebuild required; see gateway/entrypoint.sh and
+          // The three models with eu.anthropic.* profiles enabled by
+          // default (PLAN 0.14). gateway.yaml maps each of these IDs to
+          // its EU profile explicitly; adding another model requires both
+          // a models: entry there and this list. Change the list via the
+          // admin console's "Available models" page after deploy -- no
+          // image rebuild required; see gateway/entrypoint.sh and
           // docs/04-admin-console-guide.md for how this works.
           { name: 'AVAILABLE_MODELS_RAW', value: '[claude-opus-4-8, claude-sonnet-4-6, claude-haiku-4-5]' },
         ],

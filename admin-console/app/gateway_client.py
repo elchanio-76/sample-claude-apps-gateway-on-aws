@@ -193,8 +193,8 @@ class GatewayClient:
 
         This is the authoritative live source for the model catalog -- not a
         hardcoded list, not Bedrock's list-foundation-models (which returns raw
-        Bedrock IDs including legacy models and requires the us.anthropic.* profile
-        prefix), but the gateway's own resolved and filtered view.
+        Bedrock IDs including legacy models and does not say which have an EU
+        inference profile), but the gateway's own resolved and filtered view.
         """
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(

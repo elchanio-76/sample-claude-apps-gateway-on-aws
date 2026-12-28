@@ -45,38 +45,51 @@ upstreams:
     region: ${AWS_REGION}
     auth: {}   # empty: picks up the ECS task role via the AWS SDK default credential chain
 
-auto_include_builtin_models: true
-
-# Optional: route specific models through a specific Bedrock inference
-# profile ARN -- most commonly an application inference profile you created
-# for cost allocation/tracking, a provisioned-throughput allotment, or a
-# guardrail attached to that profile -- instead of the standard
-# us.anthropic.* cross-region profile auto_include_builtin_models routes
-# everything to by default.
-#
-# Add one entry per model that needs its own profile. Any model NOT listed
-# here keeps using the default us.anthropic.* cross-region profile
-# untouched -- this block only overrides what you explicitly list.
+# PLAN 0.14 / Q3: EU data residency. The gateway's built-in catalog maps
+# models to US cross-region profiles by default and does not infer the
+# eu. prefix from the upstream region -- the configuration reference
+# requires a models: block for non-US Bedrock regions -- so auto-inclusion
+# is off and every offered model is mapped explicitly to its eu.anthropic.*
+# profile. The three defaults have EU profiles in eu-central-1 (checked
+# against the Bedrock model cards); newer models can arrive in the EU
+# later, so re-check before adding one. Keep this list in sync with
+# AVAILABLE_MODELS_RAW in cdk/lib/gateway-stack.ts and with the models
+# that have an EU profile (the admin console's model catalog is filtered
+# the same way).
 #
 # The upstream_model key ("bedrock") must match the upstreams[].name
 # above; since that entry has no explicit name:, it defaults to its
 # provider string, "bedrock".
+auto_include_builtin_models: false
+
+models:
+  - id: claude-opus-4-8
+    label: Claude Opus 4.8
+    upstream_model:
+      bedrock: eu.anthropic.claude-opus-4-8
+  - id: claude-sonnet-4-6
+    label: Claude Sonnet 4.6
+    upstream_model:
+      bedrock: eu.anthropic.claude-sonnet-4-6
+  # Haiku 4.5's EU profile ID includes the dated model version; the
+  # gateway-canonical id stays claude-haiku-4-5.
+  - id: claude-haiku-4-5
+    label: Claude Haiku 4.5
+    upstream_model:
+      bedrock: eu.anthropic.claude-haiku-4-5-20251001-v1:0
+
+# To route a model through a custom Bedrock inference profile (for cost
+# allocation, provisioned throughput, or a guardrail), replace that
+# model's entry above with an application-inference-profile ARN:
 #
-# See docs/06-custom-inference-profile.md for the full walkthrough,
-# including the one-line IAM change this requires in
-# cdk/lib/gateway-stack.ts (already included in this repo -- it grants
-# any application inference profile in your account, so adding more
-# entries here later needs no further IAM change).
-#
-# models:
-#   - id: claude-sonnet-5
-#     label: Claude Sonnet 5 (custom inference profile)
+#   - id: claude-sonnet-4-6
+#     label: Claude Sonnet 4.6 (custom inference profile)
 #     upstream_model:
 #       bedrock: arn:aws:bedrock:<region>:<account-id>:application-inference-profile/<profile-id>
-#   - id: claude-opus-4-8
-#     label: Claude Opus 4.8 (custom inference profile)
-#     upstream_model:
-#       bedrock: arn:aws:bedrock:<region>:<account-id>:application-inference-profile/<another-profile-id>
+#
+# The IAM grant in cdk/lib/gateway-stack.ts already covers any
+# application inference profile in this account and home region, so no
+# IAM change is needed. See docs/06-custom-inference-profile.md.
 
 # Enables /v1/organizations/spend_limits and live per-developer spend
 # enforcement, plus the model-access management the admin console uses.

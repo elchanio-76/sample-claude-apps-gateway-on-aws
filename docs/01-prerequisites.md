@@ -3,7 +3,8 @@
 Before deploying, you need:
 
 - An AWS account with permission to create VPCs, ECS Express Mode services, Aurora clusters, IAM roles, Secrets Manager secrets, Site-to-Site VPN/Transit Gateway attachments, CloudWatch Logs/alarms, and KMS grants.
-- [Amazon Bedrock model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html) granted for the Anthropic Claude models you intend to use, in the region you deploy to.
+- An EU home region (default `eu-central-1`; any `eu-*` region works). The app rejects a non-EU `region` context value, and every stack, log group, and bucket is created there.
+- [Amazon Bedrock model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html) granted for the Anthropic Claude models you intend to use, in the home region. The default catalog (Opus 4.8, Sonnet 4.6, Haiku 4.5) has `eu.anthropic.*` inference profiles in the EU; the gateway maps to those profiles explicitly and its IAM denies non-EU inference.
 - Node.js 26 (selected by `cdk/.nvmrc` under nvm) and the AWS CDK CLI (`npm install -g aws-cdk`) on your machine.
 - Docker, running locally (CDK builds and pushes the gateway and admin console container images as part of `cdk deploy`).
 - An Okta tenant where you can create an OIDC application and a group, described below.
@@ -16,6 +17,7 @@ The gateway and admin console have no public ingress. The deploy needs enough co
 
 | Context key | Required for | Example | Purpose |
 |---|---|---|---|
+| `region` | all modes | `eu-central-1` | EU home region for every stack. Defaults to `eu-central-1`; a non-`eu-*` value fails before synth. |
 | `connectivity` | all modes | `s2s-vpn` | `s2s-vpn` (dev/test default), `tgw`, or `none`. |
 | `customerGatewayIp` | `s2s-vpn` | `203.0.113.10` | Static public IPv4 address of the router, strongSwan host, or libreswan host that terminates both tunnels. |
 | `customerGatewayAsn` | `s2s-vpn` with BGP | `65000` | Customer-side BGP ASN. Omit only when `staticRoutes=true`; the customer gateway resource still uses ASN 65000 in that case. |

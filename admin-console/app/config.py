@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = 8 * 60 * 60  # 8 hours, matches gateway session.ttl_hours
 
     # --- Claude apps gateway ---
-    gateway_base_url: str  # e.g. https://cl-xxxx.ecs.us-east-2.on.aws
+    gateway_base_url: str  # e.g. https://cl-xxxx.ecs.eu-central-1.on.aws
     # Poll interval/timeout for the device-authorization flow. The gateway's
     # own device_authorization response includes `interval` and `expires_in`;
     # these are just client-side safety bounds if the gateway ever omits them.
@@ -66,7 +66,9 @@ class Settings(BaseSettings):
     # own service, using this console's task role -- not a gateway-issued
     # bearer token, since this is an AWS-side operation, not a gateway API call.
     gateway_service_arn: str = ""
-    aws_region: str = "us-east-2"
+    # EU home region (PLAN 0.14). The ECS task receives AWS_REGION from
+    # the stack; this default is for local runs.
+    aws_region: str = "eu-central-1"
 
 
 settings = Settings()

@@ -8,7 +8,7 @@ import { GatewaySecrets } from '../lib/secrets-stack';
 // Fixed, fake environment for every test. Using a concrete account and
 // region keeps synthesized templates deterministic and lets tests run
 // offline, without AWS credentials or context lookups.
-export const TEST_ENV = { account: '123456789012', region: 'us-east-2' };
+export const TEST_ENV = { account: '123456789012', region: 'eu-central-1' };
 
 export function createTestApp(): cdk.App {
   return new cdk.App();

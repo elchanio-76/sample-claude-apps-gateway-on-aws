@@ -36,7 +36,7 @@ Delete the test limit when done.
 
 ## 3.4 Model access
 
-Go to **Models** (`/models`) in the console. You should see the live Bedrock Anthropic model catalog for your region, each marked enabled/disabled based on the gateway's current `AVAILABLE_MODELS_RAW` setting (all three default models — Opus, Sonnet, Haiku — are enabled after a fresh deploy). See [04-admin-console-guide.md](04-admin-console-guide.md) for how to change this.
+Go to **Models** (`/models`) in the console. You should see the live Bedrock Anthropic models that have an `eu.anthropic.*` inference profile in the home region, each marked enabled/disabled based on the gateway's current `AVAILABLE_MODELS_RAW` setting (all three default models — Opus, Sonnet, Haiku — are enabled after a fresh deploy). See [04-admin-console-guide.md](04-admin-console-guide.md) for how to change this.
 
 ## 3.5 A real inference call
 
@@ -265,3 +265,37 @@ aws ecs describe-task-definition \
 ```
 
 Both images must end in `@sha256:<64 hex characters>`. The admin console's model-access updates pass the gateway's current image string through unchanged, so a model change preserves the digest rather than reverting to a tag.
+
+## 3.13 EU data residency (PLAN 0.14)
+
+This section combines the offline assertions with the live checks to run during the Section 0 test. The gateway's IAM policy must allow only EU inference, and every enabled model must actually answer from an EU destination.
+
+First confirm the EU inference profiles exist in the home region:
+
+```bash
+aws bedrock list-inference-profiles --region <your-region> \
+  --type-equals SYSTEM_DEFINED \
+  --query 'inferenceProfileSummaries[?starts_with(inferenceProfileId, `eu.anthropic.`)].inferenceProfileId' \
+  --output table
+```
+
+Expect at least `eu.anthropic.claude-opus-4-8`, `eu.anthropic.claude-sonnet-4-6`, and `eu.anthropic.claude-haiku-4-5-20251001-v1:0`. The gateway maps these exact IDs in `gateway/gateway.yaml`; if Bedrock has published an EU profile for a newer model, it is not offered until you add a `models:` entry there and to `AVAILABLE_MODELS_RAW`.
+
+The CDK assertions in `cdk/test/gateway-stack.test.ts` verify that no Allow statement contains a `us.`, `apac.`, `global.`, or other non-EU inference-profile ARN, that the foundation-model grant is `eu-*` only, and that explicit Deny statements cover the non-EU profiles and non-EU foundation models. They run as part of `npm test`.
+
+For the live check, sign in through the CLI as in 3.5 and send a prompt with each enabled model selected through `/model`. Each must return a normal completion. Then inspect the gateway log group for the corresponding `inference` events with `status: 200` and the expected `model` IDs.
+
+The destination-region check uses CloudTrail's service events for Bedrock. Once CloudTrail delivers to CloudWatch Logs (C4), run this Logs Insights query against the CloudTrail log group over a test day and keep it as a standing dashboard check (C10):
+
+```text
+fields @timestamp,
+       serviceEventDetails.AdditionalEventData.additionalEntries.inferenceRegion as inferenceRegion
+| filter eventType = "AwsServiceEvent"
+| filter eventSource = "bedrock.amazonaws.com"
+| stats count() as requests by inferenceRegion
+| sort requests desc
+```
+
+Every row must have an `inferenceRegion` beginning with `eu-`. A `us-`, `ap-`, or empty value means a request left the EU and must be investigated before the deployment is used.
+
+Finally, confirm the deployment's resources are in the home region. `aws logs describe-log-groups --region <your-region>` and `aws s3api list-buckets` must show the gateway, console, VPN, firewall, Lambda, and RDS log groups and any buckets in the EU home region, and the ADOT collector (C6) must run in the same region. The V3 residency script will automate this inventory.

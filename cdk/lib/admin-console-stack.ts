@@ -146,7 +146,14 @@ export class AdminConsoleStack extends cdk.Stack {
     }));
     taskRole.addToPolicy(new iam.PolicyStatement({
       sid: 'ReadBedrockCatalog',
-      actions: ['bedrock:ListFoundationModels'],
+      // ListInferenceProfiles is needed alongside ListFoundationModels:
+      // PLAN 0.14 filters the model page to models that have an
+      // eu.anthropic.* system-defined inference profile, because the
+      // gateway maps only those models explicitly in gateway.yaml.
+      actions: [
+        'bedrock:ListFoundationModels',
+        'bedrock:ListInferenceProfiles',
+      ],
       resources: ['*'],
     }));
 

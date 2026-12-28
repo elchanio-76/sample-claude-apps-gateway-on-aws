@@ -16,7 +16,7 @@ import {
 
 describe('AdminConsoleStack', () => {
   const consoleDigestImage =
-    '123456789012.dkr.ecr.us-east-2.amazonaws.com/admin-console@sha256:' +
+    '123456789012.dkr.ecr.eu-central-1.amazonaws.com/admin-console@sha256:' +
     'b'.repeat(64);
 
   const app = createTestApp();
@@ -27,7 +27,7 @@ describe('AdminConsoleStack', () => {
     adminConsoleSecurityGroup: fixture.adminConsoleSecurityGroup,
     adminConsoleSubnets: fixture.vpc.privateSubnets,
     gatewayServiceArn:
-      'arn:aws:ecs:us-east-2:123456789012:express-gateway-service/gateway/abcdef',
+      'arn:aws:ecs:eu-central-1:123456789012:express-gateway-service/gateway/abcdef',
     gatewayEndpoint: 'https://gateway.example.com',
     gatewayTaskRoleArn: 'arn:aws:iam::123456789012:role/gateway-task',
     gatewayExecutionRoleArn: 'arn:aws:iam::123456789012:role/gateway-execution',
@@ -66,7 +66,7 @@ describe('AdminConsoleStack', () => {
           Match.objectLike({
             Name: 'GATEWAY_SERVICE_ARN',
             Value:
-              'arn:aws:ecs:us-east-2:123456789012:express-gateway-service/gateway/abcdef',
+              'arn:aws:ecs:eu-central-1:123456789012:express-gateway-service/gateway/abcdef',
           }),
         ]),
         Secrets: Match.arrayWith([
@@ -97,7 +97,10 @@ describe('AdminConsoleStack', () => {
           }),
           Match.objectLike({
             Effect: 'Allow',
-            Action: 'bedrock:ListFoundationModels',
+            Action: [
+              'bedrock:ListFoundationModels',
+              'bedrock:ListInferenceProfiles',
+            ],
           }),
         ]),
       },
