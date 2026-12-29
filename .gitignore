@@ -24,6 +24,9 @@ admin-console/**/__pycache__/
 # Local-only project spec, never pushed to GitHub
 SPEC.md
 
+# Disposable Section 0 live-test state, logs, reports, and generated keys
+artifacts/
+
 # Personal how-to with hardcoded live endpoint hostnames for a specific
 # deployment -- not generic reference material, never pushed to GitHub
 docs/trying-out-a-deployed-gateway.md

@@ -1,6 +1,6 @@
-import * as cdk from 'aws-cdk-lib';
-import * as ec2 from 'aws-cdk-lib/aws-ec2';
-import { Construct } from 'constructs';
+import * as cdk from "aws-cdk-lib";
+import * as ec2 from "aws-cdk-lib/aws-ec2";
+import { Construct } from "constructs";
 
 /**
  * Networking for the Claude apps gateway reference architecture.
@@ -39,8 +39,9 @@ import { Construct } from 'constructs';
  *   - VPC endpoints for the AWS APIs the services use, so that traffic stays
  *     on the AWS network instead of paying NAT data-processing charges:
  *     interface endpoints for STS, CloudWatch Logs, ECR API/Docker, KMS,
- *     SSM, CloudWatch monitoring, ECS, Bedrock (runtime and control plane)
- *     and Secrets Manager, plus an S3 gateway endpoint for ECR layer
+ *     SSM (including SSM Messages and EC2 Messages for agent control
+ *     traffic), CloudWatch monitoring, ECS, Bedrock (runtime and control
+ *     plane) and Secrets Manager, plus an S3 gateway endpoint for ECR layer
  *     downloads and build assets. Private DNS is enabled, so existing
  *     service hostnames resolve to the endpoint ENIs without application
  *     changes (PLAN 0.7).
@@ -83,22 +84,22 @@ export class NetworkStack extends cdk.Stack {
       ? ec2.SubnetType.PRIVATE_ISOLATED
       : ec2.SubnetType.PRIVATE_WITH_EGRESS;
 
-    this.vpc = new ec2.Vpc(this, 'Vpc', {
+    this.vpc = new ec2.Vpc(this, "Vpc", {
       maxAzs: 2,
       natGateways: 1,
       subnetConfiguration: [
         {
-          name: 'public',
+          name: "public",
           subnetType: ec2.SubnetType.PUBLIC,
           cidrMask: 24,
         },
         {
-          name: 'private',
+          name: "private",
           subnetType: privateSubnetType,
           cidrMask: 24,
         },
         {
-          name: 'admin-console',
+          name: "admin-console",
           subnetType: privateSubnetType,
           cidrMask: 24,
         },
@@ -107,7 +108,7 @@ export class NetworkStack extends cdk.Stack {
           // optional egress firewall can allow the Claude release site for
           // the build machine only, without also allowing it for the
           // long-lived gateway and admin-console tasks (PLAN 0.8).
-          name: 'build',
+          name: "build",
           subnetType: privateSubnetType,
           cidrMask: 24,
         },
@@ -117,7 +118,7 @@ export class NetworkStack extends cdk.Stack {
                 // Network Firewall endpoints must live in dedicated
                 // subnets, one per AZ. These subnets route to NAT; the
                 // private subnets route to the firewall endpoints.
-                name: 'firewall',
+                name: "firewall",
                 subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS,
                 cidrMask: 28,
               },
@@ -132,41 +133,56 @@ export class NetworkStack extends cdk.Stack {
     // lists separate is what lets each workload's routing stay independent.
     this.publicSubnets = this.vpc.publicSubnets;
     this.privateSubnets = this.vpc.selectSubnets({
-      subnetGroupName: 'private',
+      subnetGroupName: "private",
     }).subnets;
     this.adminConsoleSubnets = this.vpc.selectSubnets({
-      subnetGroupName: 'admin-console',
+      subnetGroupName: "admin-console",
     }).subnets;
     this.buildSubnets = this.vpc.selectSubnets({
-      subnetGroupName: 'build',
+      subnetGroupName: "build",
     }).subnets;
     this.firewallSubnets = egressFirewall
-      ? this.vpc.selectSubnets({ subnetGroupName: 'firewall' }).subnets
+      ? this.vpc.selectSubnets({ subnetGroupName: "firewall" }).subnets
       : [];
 
     // --- Security groups ---
 
-    this.gatewayTaskSecurityGroup = new ec2.SecurityGroup(this, 'GatewayTaskSecurityGroup', {
-      vpc: this.vpc,
-      description: 'SG for the Claude gateway ECS Express Mode Fargate task (outbound to Aurora, Bedrock, Secrets Manager)',
-      allowAllOutbound: true,
-    });
+    this.gatewayTaskSecurityGroup = new ec2.SecurityGroup(
+      this,
+      "GatewayTaskSecurityGroup",
+      {
+        vpc: this.vpc,
+        description:
+          "SG for the Claude gateway ECS Express Mode Fargate task (outbound to Aurora, Bedrock, Secrets Manager)",
+        allowAllOutbound: true,
+      },
+    );
 
-    this.adminConsoleSecurityGroup = new ec2.SecurityGroup(this, 'AdminConsoleSecurityGroup', {
-      vpc: this.vpc,
-      description: 'SG for the admin console ECS Express Mode Fargate task (outbound to the gateway and AWS APIs)',
-      allowAllOutbound: true,
-    });
+    this.adminConsoleSecurityGroup = new ec2.SecurityGroup(
+      this,
+      "AdminConsoleSecurityGroup",
+      {
+        vpc: this.vpc,
+        description:
+          "SG for the admin console ECS Express Mode Fargate task (outbound to the gateway and AWS APIs)",
+        allowAllOutbound: true,
+      },
+    );
 
-    this.databaseSecurityGroup = new ec2.SecurityGroup(this, 'DatabaseSecurityGroup', {
-      vpc: this.vpc,
-      description: 'SG for the Aurora Serverless v2 cluster backing the gateway',
-      allowAllOutbound: true,
-    });
+    this.databaseSecurityGroup = new ec2.SecurityGroup(
+      this,
+      "DatabaseSecurityGroup",
+      {
+        vpc: this.vpc,
+        description:
+          "SG for the Aurora Serverless v2 cluster backing the gateway",
+        allowAllOutbound: true,
+      },
+    );
     this.databaseSecurityGroup.addIngressRule(
       this.gatewayTaskSecurityGroup,
       ec2.Port.tcp(5432),
-      'Allow the gateway task to reach Postgres',
+      "Allow the gateway task to reach Postgres",
     );
 
     // --- VPC endpoints (PLAN 0.7) ---
@@ -179,37 +195,61 @@ export class NetworkStack extends cdk.Stack {
     // endpoint security group is shared; its only ingress is HTTPS from
     // the VPC CIDR.
 
-    const vpcEndpointSecurityGroup = new ec2.SecurityGroup(this, 'VpcEndpointSecurityGroup', {
-      vpc: this.vpc,
-      description: 'SG for VPC interface endpoints (HTTPS from within the VPC only)',
-      allowAllOutbound: true,
-    });
+    const vpcEndpointSecurityGroup = new ec2.SecurityGroup(
+      this,
+      "VpcEndpointSecurityGroup",
+      {
+        vpc: this.vpc,
+        description:
+          "SG for VPC interface endpoints (HTTPS from within the VPC only)",
+        allowAllOutbound: true,
+      },
+    );
     vpcEndpointSecurityGroup.addIngressRule(
       ec2.Peer.ipv4(this.vpc.vpcCidrBlock),
       ec2.Port.tcp(443),
-      'Allow HTTPS from within the VPC',
+      "Allow HTTPS from within the VPC",
     );
 
     const endpointSubnets = {
-      subnets: [
-        ...this.privateSubnets,
-        ...this.adminConsoleSubnets,
-        ...this.buildSubnets,
-      ],
+      // An interface endpoint accepts one subnet per AZ, not one per
+      // workload pair. Place one ENI in each gateway subnet and let the
+      // admin-console/build subnets reach them over the VPC-local route.
+      // The endpoint security group allows HTTPS from the whole VPC CIDR.
+      subnets: this.privateSubnets,
     };
 
-    const interfaceEndpoints: Array<[string, ec2.IInterfaceVpcEndpointService]> = [
-      ['BedrockRuntimeEndpoint', ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME],
-      ['SecretsManagerEndpoint', ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER],
-      ['StsEndpoint', ec2.InterfaceVpcEndpointAwsService.STS],
-      ['CloudWatchLogsEndpoint', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS],
-      ['EcrApiEndpoint', ec2.InterfaceVpcEndpointAwsService.ECR],
-      ['EcrDockerEndpoint', ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER],
-      ['KmsEndpoint', ec2.InterfaceVpcEndpointAwsService.KMS],
-      ['SsmEndpoint', ec2.InterfaceVpcEndpointAwsService.SSM],
-      ['CloudWatchMonitoringEndpoint', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_MONITORING],
-      ['EcsEndpoint', ec2.InterfaceVpcEndpointAwsService.ECS],
-      ['BedrockEndpoint', ec2.InterfaceVpcEndpointAwsService.BEDROCK],
+    const interfaceEndpoints: Array<
+      [string, ec2.IInterfaceVpcEndpointService]
+    > = [
+      [
+        "BedrockRuntimeEndpoint",
+        ec2.InterfaceVpcEndpointAwsService.BEDROCK_RUNTIME,
+      ],
+      [
+        "SecretsManagerEndpoint",
+        ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER,
+      ],
+      ["StsEndpoint", ec2.InterfaceVpcEndpointAwsService.STS],
+      [
+        "CloudWatchLogsEndpoint",
+        ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS,
+      ],
+      ["EcrApiEndpoint", ec2.InterfaceVpcEndpointAwsService.ECR],
+      ["EcrDockerEndpoint", ec2.InterfaceVpcEndpointAwsService.ECR_DOCKER],
+      ["KmsEndpoint", ec2.InterfaceVpcEndpointAwsService.KMS],
+      ["SsmEndpoint", ec2.InterfaceVpcEndpointAwsService.SSM],
+      // Run Command and Session Manager use these service endpoints. Without
+      // them the optional default-deny firewall blocks the SSM agent's
+      // control channel even though the base `ssm` endpoint is present.
+      ["SsmMessagesEndpoint", ec2.InterfaceVpcEndpointAwsService.SSM_MESSAGES],
+      ["Ec2MessagesEndpoint", ec2.InterfaceVpcEndpointAwsService.EC2_MESSAGES],
+      [
+        "CloudWatchMonitoringEndpoint",
+        ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_MONITORING,
+      ],
+      ["EcsEndpoint", ec2.InterfaceVpcEndpointAwsService.ECS],
+      ["BedrockEndpoint", ec2.InterfaceVpcEndpointAwsService.BEDROCK],
     ];
 
     for (const [id, service] of interfaceEndpoints) {
@@ -226,7 +266,7 @@ export class NetworkStack extends cdk.Stack {
     // machine's source-asset copies, so it is routed from all three
     // private subnet pairs. The NAT gateway still handles the Claude
     // release site, the IdP, and any AWS API without an endpoint here.
-    this.vpc.addGatewayEndpoint('S3Endpoint', {
+    this.vpc.addGatewayEndpoint("S3Endpoint", {
       service: ec2.GatewayVpcEndpointAwsService.S3,
       subnets: [
         { subnets: this.privateSubnets },

@@ -68,7 +68,7 @@ aws ec2 describe-vpc-endpoints \
   --output table --region <your-region>
 ```
 
-Expect the S3 gateway endpoint and interface endpoints for `bedrock`, `bedrock-runtime`, `logs`, `monitoring`, `ecr.api`, `ecr.dkr`, `ecs`, `kms`, `secretsmanager`, `ssm`, and `sts`, all in the `available` state.
+Expect the S3 gateway endpoint and interface endpoints for `bedrock`, `bedrock-runtime`, `logs`, `monitoring`, `ecr.api`, `ecr.dkr`, `ecs`, `kms`, `secretsmanager`, `ssm`, `ssmmessages`, `ec2messages`, and `sts`, all in the `available` state.
 
 From a host in a gateway private subnet — the temporary build instance works while a build is running, or launch a short-lived test instance there — confirm that private DNS resolves the service hostnames to private addresses:
 
@@ -213,7 +213,7 @@ aws logs describe-log-groups \
 | `/aws/vendedlogs/claude-gateway/network-firewall` (only with `egressFirewall=true`) | 400 | `audit` key ARN |
 | `/aws/rds/cluster/<cluster-id>/postgresql` | 400 | `audit` key ARN |
 
-No group may show a `null` retention or key. The RDS group is created by RDS and configured by the `ClaudeGatewayDatabaseStack` custom resource, so it appears after the cluster is available. All of these groups are retained when their stack is deleted; ephemeral teardown deletes them explicitly. PLAN 0.12 deliberately creates no S3 log bucket and no Object Lock: the long-term S3 archive is PLAN B7.
+No group may show a `null` retention or key. The RDS group is created by RDS and configured by the `ClaudeGatewayDatabaseStack` retrying Lambda-backed custom resource, which waits for the group to appear before setting the 400-day retention and `audit` key, so it appears after the cluster is available. All of these groups are retained when their stack is deleted; ephemeral teardown deletes them explicitly. PLAN 0.12 deliberately creates no S3 log bucket and no Object Lock: the long-term S3 archive is PLAN B7.
 
 ## 3.12 ECR image hardening (PLAN 0.13)
 
