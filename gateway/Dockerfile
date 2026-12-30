@@ -97,5 +97,15 @@ COPY gateway.yaml /etc/claude/gateway.yaml
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# Run as an unprivileged user. The process holds the JWT signing secret,
+# the database URL and the Bedrock task role; running as root would also
+# leave /etc/claude/gateway.yaml writable inside the container. Everything
+# the gateway writes (CLAUDE_CONFIG_DIR and the resolved config) lives
+# under /tmp, and port 8080 needs no privilege.
+RUN useradd --system --uid 10001 --home-dir /tmp --no-create-home \
+      --shell /usr/sbin/nologin gateway
+ENV HOME=/tmp
+USER 10001
+
 EXPOSE 8080
 CMD ["/entrypoint.sh"]

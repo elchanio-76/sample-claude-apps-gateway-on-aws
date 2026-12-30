@@ -32,6 +32,7 @@ describe('AdminConsoleStack', () => {
     gatewayTaskRoleArn: 'arn:aws:iam::123456789012:role/gateway-task',
     gatewayExecutionRoleArn: 'arn:aws:iam::123456789012:role/gateway-execution',
     gatewayTaskDefinitionFamily: 'default-gateway',
+    adminOktaGroupName: 'custom-gateway-admins',
     sessionSecret: fixture.consoleSessionSecret,
     auditKey: new kms.Key(fixture, 'AuditKey'),
     adminConsoleImageUri: consoleDigestImage,
@@ -71,6 +72,18 @@ describe('AdminConsoleStack', () => {
         ]),
         Secrets: Match.arrayWith([
           Match.objectLike({ Name: 'SESSION_SECRET_KEY' }),
+        ]),
+      }),
+    });
+  });
+
+  test('passes the configured admin group to the console', () => {
+    // The console gates its pages on this group; it must match the
+    // gateway's admin.admin_groups instead of a hard-coded default.
+    template.hasResourceProperties('AWS::ECS::ExpressGatewayService', {
+      PrimaryContainer: Match.objectLike({
+        Environment: Match.arrayWith([
+          { Name: 'ADMIN_OKTA_GROUP_NAME', Value: 'custom-gateway-admins' },
         ]),
       }),
     });

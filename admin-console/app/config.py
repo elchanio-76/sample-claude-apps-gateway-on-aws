@@ -66,6 +66,12 @@ class Settings(BaseSettings):
     # own service, using this console's task role -- not a gateway-issued
     # bearer token, since this is an AWS-side operation, not a gateway API call.
     gateway_service_arn: str = ""
+
+    # Group the console treats as admins for UI gating. Must match the
+    # gateway's admin.admin_groups, which CDK sets from the same
+    # adminOktaGroupName context value (ADMIN_OKTA_GROUP_NAME). The gateway
+    # still enforces membership on every admin API call.
+    admin_okta_group_name: str = "claude-gateway-admins"
     # EU home region (PLAN 0.14). The ECS task receives AWS_REGION from
     # the stack; this default is for local runs.
     aws_region: str = "eu-central-1"

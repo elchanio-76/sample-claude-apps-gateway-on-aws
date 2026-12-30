@@ -239,13 +239,40 @@ def get_catalog_with_state() -> list[CatalogModel]:
 
 # ---- Apply a new selection ----
 
+# Model IDs end up in AVAILABLE_MODELS_RAW, which the gateway's entrypoint
+# splices into gateway.yaml with sed. The entrypoint validates the value
+# too, but rejecting bad input here keeps a crafted form post from ever
+# reaching the gateway's ECS configuration (a rejected value would leave
+# the gateway unable to start).
+_MODEL_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
+
+
+def validate_model_selection(selected: list[str], allowed: set[str]) -> list[str]:
+    """Return the selection de-duplicated in order, or raise
+    GatewayModelsError if it is empty or contains an ID that is not a
+    well-formed model ID offered by the catalog."""
+    cleaned: list[str] = []
+    for model_id in selected:
+        if not _MODEL_ID_PATTERN.fullmatch(model_id) or model_id not in allowed:
+            raise GatewayModelsError(
+                "The selection contains a model that is not in the catalog. Reload the page and try again."
+            )
+        if model_id not in cleaned:
+            cleaned.append(model_id)
+    if not cleaned:
+        raise GatewayModelsError("At least one model must be selected.")
+    return cleaned
+
+
 def apply_model_selection(selected_gateway_ids: list[str]) -> None:
     """Set the gateway's availableModels to exactly the given list, in one
     update-express-gateway-service call. Preserves every other part of the
     current container config (image, port, other env vars, secrets) --
     only AVAILABLE_MODELS_RAW changes."""
-    if not selected_gateway_ids:
-        raise GatewayModelsError("At least one model must be selected.")
+    selected_gateway_ids = validate_model_selection(
+        selected_gateway_ids,
+        {m["gateway_id"] for m in _list_bedrock_catalog()},
+    )
 
     container = _get_gateway_primary_container()
     new_raw = "[" + ", ".join(selected_gateway_ids) + "]"

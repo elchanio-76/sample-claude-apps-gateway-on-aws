@@ -23,7 +23,6 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
 
-ADMIN_GROUP_NAME = "claude-gateway-admins"
 
 # Session dict key name, not a credential -- Bandit's B105 heuristic flags
 # any string literal assigned to a "*token*"-named variable regardless of
@@ -68,7 +67,7 @@ class SignedInAdmin:
 
     @property
     def is_admin(self) -> bool:
-        return ADMIN_GROUP_NAME in (self.groups or [])
+        return settings.admin_okta_group_name in (self.groups or [])
 
 
 def get_signed_in_admin(request: Request) -> SignedInAdmin | None:

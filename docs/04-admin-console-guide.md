@@ -2,7 +2,7 @@
 
 The admin console has three functions: an effective-spend dashboard, spend-limit management, and model-access management. This page covers how to use each, and — importantly — how their underlying mechanisms differ, since that difference affects auditability.
 
-The console is private, on its own subnet pair, and Express Mode serves its hostname from the same internal load balancer as the gateway. Reach it over the same private network path as the gateway (Site-to-Site VPN or Transit Gateway, selected by the `connectivity` context). Network placement does not replace the gateway's per-request admin-group checks. Source-IP allowlisting is not configured on the shared load balancer because that is an L7 concern.
+The console is private, on its own subnet pair, and Express Mode serves its hostname from the same internal load balancer as the gateway. Reach it over the same private network path as the gateway (Site-to-Site VPN or Transit Gateway, selected by the `connectivity` context). Network placement does not replace the gateway's per-request admin-group checks. The console shows admin pages only to members of the group named by the `adminOktaGroupName` context value (default `claude-gateway-admins`), the same group the gateway enforces; CDK passes it to the console as `ADMIN_OKTA_GROUP_NAME`. Source-IP allowlisting is not configured on the shared load balancer because that is an L7 concern.
 
 ## Spend dashboard and limits
 
@@ -24,6 +24,8 @@ Select the models you want available to developers and click **Apply changes**. 
 ### How live model-catalog changes work
 
 The gateway's own configuration format (`gateway.yaml`) has no native way to populate a YAML list from a single environment variable — only scalar `${VAR}` substitution is supported. We solved this at the container level: the gateway's entrypoint (`gateway/entrypoint.sh`) expands a single `AVAILABLE_MODELS_RAW` environment variable into the YAML's `availableModels` list before the gateway process starts and parses the file. That one mechanism is what turns "which Claude models are available to developers" into a plain ECS environment-variable update (`ecs:UpdateExpressGatewayService`) — same container image, new variable value, no rebuild, no redeploy pipeline, no waiting on a CI job. Click **Apply changes** in the console, and the new catalog is live across your organization within minutes.
+
+Because that value is substituted into `gateway.yaml` by the entrypoint, both sides validate it. The console accepts only model IDs that appear in its catalog and match `^[a-z0-9][a-z0-9.-]{0,63}$`. The entrypoint refuses to start the gateway unless `AVAILABLE_MODELS_RAW` is a single-line list such as `[claude-sonnet-4-6, claude-haiku-4-5]` made of lowercase letters, digits, `.` and `-`. A value set by hand through the ECS API that fails this check leaves the new tasks unable to start, and the Express deployment rolls back. The gateway container runs as an unprivileged user (UID 10001).
 
 ### The auditability difference from spend limits
 

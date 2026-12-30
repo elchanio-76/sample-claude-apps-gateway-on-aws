@@ -268,6 +268,7 @@ const adminConsole = new AdminConsoleStack(
     gatewayTaskRoleArn: gateway.taskRoleArn,
     gatewayExecutionRoleArn: gateway.executionRoleArn,
     gatewayTaskDefinitionFamily: gateway.taskDefinitionFamily,
+    adminOktaGroupName,
     sessionSecret: secrets.consoleSessionSecret,
     auditKey: keys.auditKey,
     adminConsoleImageUri: buildMachine.adminConsoleImageUri,

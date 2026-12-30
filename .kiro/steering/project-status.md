@@ -30,7 +30,7 @@ This is a session handoff, not the architecture specification. Verify current be
 
 1. With user confirmation, run the full suite from `fix/console-model-input-validation` (it contains every fix): `scripts/section0-live/run.sh --profile sandbox --region eu-north-1`. It always tears down; use `teardown.sh --state <state-file>` if interrupted.
 2. Do not mark Section 0 live checks complete until the suite produces PASS evidence. Then update `PLAN.md`, `TASKLOG.md` (G18), README/docs, and this file.
-3. Application/security findings (TASKLOG G19) are separate from the live test. Items 1-2 (entrypoint `sed` injection, hard-coded console admin group) go on their own branch.
+3. Application/security findings (TASKLOG G19) are separate from the live test. Items 1-2 (entrypoint `sed` injection, hard-coded console admin group) are fixed on `fix/console-model-input-validation`, branched from `fix/pre-live-review`; items 3-5 remain open.
 
 ## References
 

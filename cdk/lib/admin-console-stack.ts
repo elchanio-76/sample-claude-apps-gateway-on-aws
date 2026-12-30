@@ -29,6 +29,10 @@ export interface AdminConsoleStackProps extends cdk.StackProps {
   readonly gatewayTaskRoleArn: string;
   readonly gatewayExecutionRoleArn: string;
   readonly gatewayTaskDefinitionFamily: string;
+  // The IdP group the gateway treats as admins (adminOktaGroupName). The
+  // console uses it only to decide which pages to show; the gateway
+  // enforces it on every admin API call.
+  readonly adminOktaGroupName: string;
   readonly sessionSecret: secretsmanager.Secret;
   // PLAN 0.12: customer-managed key for the console audit log group and
   // the URL-fixer Lambda log groups.
@@ -247,6 +251,7 @@ export class AdminConsoleStack extends cdk.Stack {
           // gatewayEndpoint already includes the https:// scheme.
           { name: 'GATEWAY_BASE_URL', value: props.gatewayEndpoint },
           { name: 'GATEWAY_SERVICE_ARN', value: props.gatewayServiceArn },
+          { name: 'ADMIN_OKTA_GROUP_NAME', value: props.adminOktaGroupName },
           { name: 'AWS_REGION', value: cdk.Aws.REGION },
         ],
         secrets: [
