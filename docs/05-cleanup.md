@@ -127,7 +127,9 @@ For a temporary validation deployment, `cdk destroy --all` is only the first ste
    rm -f /tmp/claude-gateway-test-keys.json
    ```
 
-7. **Delete every temporary customer-gateway fixture** used for VPN testing: the EC2 instance, Elastic IP, security group, SSH key pair, test VPC/subnets/route tables/internet gateway, and the local private-key file. These resources are not part of the CDK stacks and are not removed by `cdk destroy`. Also remove any temporary downloaded VPN configuration or generated key material from your workstation.
+7. **Terminate any leftover image-builder instance.** The builder Lambda tags its instances `claude-gateway-build-machine=ClaudeGatewayBuildMachineStack`; an interrupted build can leave one running. `aws ec2 describe-instances --filters Name=tag:claude-gateway-build-machine,Values=ClaudeGatewayBuildMachineStack Name=instance-state-name,Values=pending,running,stopping,stopped` must return nothing.
+
+8. **Delete every temporary customer-gateway fixture** used for VPN testing: the EC2 instance, Elastic IP, security group, SSH key pair, test VPC/subnets/route tables/internet gateway, and the local private-key file. These resources are not part of the CDK stacks and are not removed by `cdk destroy`. Also remove any temporary downloaded VPN configuration or generated key material from your workstation.
 
 ## Verify nothing is left running
 

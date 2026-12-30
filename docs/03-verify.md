@@ -114,7 +114,7 @@ For the data-plane gate, launch a short-lived test instance in a gateway private
 curl -sS --max-time 10 https://example.com
 ```
 
-It must fail. Then complete the normal Okta/Entra device-flow sign-in from the private network and confirm `/readyz` returns 200; the IdP allowlist must permit that flow. Trigger an image rebuild as well, so the build machine proves that its own allowlist still reaches the Claude release site, Debian mirrors, Amazon Linux repositories, and ECR. The emulator test covers the control-plane lifecycle only; it cannot prove packet filtering.
+It must fail with a timeout, and the firewall log must show an ALERT entry for `example.com` (see [02-deploy.md](02-deploy.md#optional-filter-egress-with-aws-network-firewall) for the query). An allowed host such as `https://login.microsoftonline.com` must return an HTTP status. Then complete the normal Okta/Entra device-flow sign-in from the private network and confirm `/readyz` returns 200; the IdP allowlist must permit that flow. Trigger an image rebuild as well, so the build machine proves that its own allowlist still reaches the Claude release site, Debian mirrors, Amazon Linux repositories, and ECR. The emulator test covers the control-plane lifecycle only; it cannot prove packet filtering.
 
 ## 3.8 Database hardening
 
@@ -213,7 +213,21 @@ aws logs describe-log-groups \
 | `/aws/vendedlogs/claude-gateway/network-firewall` (only with `egressFirewall=true`) | 400 | `audit` key ARN |
 | `/aws/rds/cluster/<cluster-id>/postgresql` | 400 | `audit` key ARN |
 
-No group may show a `null` retention or key. The RDS group is created by RDS and configured by the `ClaudeGatewayDatabaseStack` retrying Lambda-backed custom resource, which waits for the group to appear before setting the 400-day retention and `audit` key, so it appears after the cluster is available. All of these groups are retained when their stack is deleted; ephemeral teardown deletes them explicitly. PLAN 0.12 deliberately creates no S3 log bucket and no Object Lock: the long-term S3 archive is PLAN B7.
+No group may show a `null` retention or key.
+
+Both services must still log to their own groups after the deploy-time URL fixer updates them. Check the active task definitions' `awslogs-group`:
+
+```bash
+for service in <gateway-service-arn> <console-service-arn>; do
+  TD=$(aws ecs describe-services --services "$service" \
+    --query 'services[0].taskDefinition' --output text --region <your-region>)
+  aws ecs describe-task-definition --task-definition "$TD" \
+    --query 'taskDefinition.containerDefinitions[0].logConfiguration.options."awslogs-group"' \
+    --output text --region <your-region>
+done
+```
+
+Expect `/claude-gateway/gateway` and `/claude-gateway/admin-console`. The RDS group is created by RDS and configured by the `ClaudeGatewayDatabaseStack` retrying Lambda-backed custom resource, which waits for the group to appear before setting the 400-day retention and `audit` key, so it appears after the cluster is available. All of these groups are retained when their stack is deleted; ephemeral teardown deletes them explicitly. PLAN 0.12 deliberately creates no S3 log bucket and no Object Lock: the long-term S3 archive is PLAN B7.
 
 ## 3.12 ECR image hardening (PLAN 0.13)
 

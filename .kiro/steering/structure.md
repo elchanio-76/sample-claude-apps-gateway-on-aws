@@ -18,9 +18,11 @@
 │   │   ├── admin-console-stack.ts # Private admin console ECS Express service, IAM, URL fixer
 │   │   ├── compliance.ts      # cdk-nag packs and documented suppressions
 │   │   └── lambda/             # TypeScript Lambda handlers bundled by NodejsFunction
+│   │       ├── image-builder.ts           # Build-machine launch/build/terminate handler
+│   │       ├── express-service-env.ts     # Shared Express env-var read-modify-write for the URL fixers
 │   │       ├── gateway-url-fixer.ts
 │   │       └── admin-console-url-fixer.ts
-│   ├── test/                   # Jest assertion tests, one file per stack, plus the opt-in emulator test
+│   ├── test/                   # Jest assertion tests, one file per stack, handler unit tests, plus the opt-in emulator tests
 │   ├── jest.config.js          # ts-jest config for cdk/test/
 │   ├── package.json            # npm scripts and dependency pins
 │   ├── cdk.json                # ts-node app entrypoint and CDK feature flags
