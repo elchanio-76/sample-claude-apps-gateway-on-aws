@@ -23,16 +23,23 @@ export const ENTRA_IDP_DOMAINS = [
  *
  * The gateway Dockerfile downloads and verifies the `claude` binary from
  * `downloads.claude.ai`; both Dockerfiles pull their base images from
- * `public.ecr.aws`; the Debian build installs packages from the Debian
- * mirrors; and the Amazon Linux build instance installs Docker with
- * `dnf`. These are allowed only from the build subnet, so the long-lived
- * gateway and admin-console tasks cannot use the release site.
+ * `public.ecr.aws`, which redirects image-layer downloads to its
+ * CloudFront distribution `d2glxqk2uabbnd.cloudfront.net` (found in the
+ * firewall ALERT log on the first live run); the Debian build installs
+ * packages from the Debian mirrors; the admin console installs its Python
+ * dependencies from PyPI (`pypi.org` for the index, `files.pythonhosted.org`
+ * for the packages); and the Amazon Linux build instance installs Docker
+ * with `dnf`. These are allowed only from the build subnet, so the
+ * long-lived gateway and admin-console tasks cannot use them.
  */
 export const BUILD_EGRESS_DOMAINS = [
   'downloads.claude.ai',
   'public.ecr.aws',
+  'd2glxqk2uabbnd.cloudfront.net',
   'deb.debian.org',
   'security.debian.org',
+  'pypi.org',
+  'files.pythonhosted.org',
   'cdn.amazonlinux.com',
 ];
 

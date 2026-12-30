@@ -376,7 +376,12 @@ export function createHandler(deps: BuilderDeps) {
         // CloudFormation custom-resource responses have a hard size
         // limit, so return only the end of the output, where the failing
         // command's error normally is.
-        throw new Error(`Command failed (${result.status}): ${tail(result.stderr || result.stdout)}`);
+        // The docker build-log tail is printed to stdout, while stderr
+        // carries the shell trace; include the end of both.
+        throw new Error(
+          `Command failed (${result.status}). Output tail:\n${tail(result.stdout)}\n` +
+          `Error tail:\n${tail(result.stderr)}`,
+        );
       }
 
       const gatewayDigest = result.stdout.match(/GATEWAY_DIGEST=(sha256:[a-f0-9]{64})/)?.[1];

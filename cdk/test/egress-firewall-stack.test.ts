@@ -125,6 +125,24 @@ describe('EgressFirewallStack', () => {
     });
   });
 
+  test('allows every host a live image build reaches', () => {
+    // Found in the firewall ALERT log on the first live build: ECR Public
+    // serves image layers from its CloudFront distribution, and the
+    // console image installs its requirements from PyPI.
+    for (const host of [
+      'downloads.claude.ai',
+      'public.ecr.aws',
+      'd2glxqk2uabbnd.cloudfront.net',
+      'deb.debian.org',
+      'security.debian.org',
+      'pypi.org',
+      'files.pythonhosted.org',
+      'cdn.amazonlinux.com',
+    ]) {
+      expect(BUILD_EGRESS_DOMAINS).toContain(host);
+    }
+  });
+
   test('allows the Claude release site only from the build subnets', () => {
     template.hasResourceProperties('AWS::NetworkFirewall::RuleGroup', {
       RuleGroupName: 'claude-gateway-egress-build',

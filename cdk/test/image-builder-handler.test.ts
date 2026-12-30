@@ -182,11 +182,12 @@ describe('image-builder handler', () => {
     const h = harness(happyHandlers({
       GetCommandInvocationCommand: () => ({
         Status: 'Failed',
+        StandardOutputContent: 'ERROR: failed to fetch layer from d2glxqk2uabbnd.cloudfront.net',
         StandardErrorContent: 'x'.repeat(5000) + 'curl: (28) Operation timed out',
       }),
     }));
     const rejection = createHandler(h.deps)(createEvent, context());
-    await expect(rejection).rejects.toThrow(/Command failed \(Failed\)[\s\S]*Operation timed out$/);
+    await expect(rejection).rejects.toThrow(/Command failed \(Failed\)[\s\S]*cloudfront\.net[\s\S]*Operation timed out$/);
     await expect(rejection).rejects.toThrow(/truncated/);
     expect(h.calls.at(-1)!.name).toBe('TerminateInstancesCommand');
   });
