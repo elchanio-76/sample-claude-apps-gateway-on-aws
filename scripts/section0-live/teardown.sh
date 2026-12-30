@@ -278,11 +278,16 @@ delete_security_group_with_retry() {
   return 1
 }
 
+# `cdk deploy --tags Section0LiveTest=<run>` also tags every application
+# security group, which is still attached to VPC endpoints and the
+# database at this point and is deleted with its stack. Only delete the
+# test fixtures' own groups: those without a CloudFormation stack tag.
 delete_tagged_security_groups() {
   local group_ids group_id status=0
   group_ids=$(aws_cli ec2 describe-security-groups \
     --filters "Name=tag:Section0LiveTest,Values=$RUN_ID" \
-    --query 'SecurityGroups[].GroupId' --output text)
+    --query "SecurityGroups[?length(Tags[?Key=='aws:cloudformation:stack-name'] || \`[]\`) == \`0\`].GroupId" \
+    --output text)
   for group_id in $group_ids; do
     [[ -z "$group_id" || "$group_id" == "None" ]] && continue
     delete_security_group_with_retry "$group_id" || status=1
