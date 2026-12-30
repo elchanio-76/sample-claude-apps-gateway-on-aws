@@ -20,27 +20,53 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$STATE_FILE_ARG" ]] || die "Missing --state"
+# Without flock the lock check below would silently pass or fail; callers
+# treat a zero exit as a verified teardown, so require it up front.
+require_commands aws jq flock
+
+apply_state_defaults() {
+  export AWS_PROFILE AWS_REGION
+  export AWS_PAGER=""
+  : "${ARTIFACT_DIR:=$(dirname "$STATE_FILE_ARG")}"
+  : "${STATE_FILE:=$STATE_FILE_ARG}"
+  : "${RUN_ID:=unknown}"
+  : "${REPO_ROOT:=}"
+  : "${CDK_DIR:=}"
+  : "${ACCOUNT_ID:=}"
+  : "${BOOTSTRAP_CREATED:=false}"
+  : "${OIDC_SECRET_NAME:=section0-live-${RUN_ID}-oidc}"
+  : "${OIDC_SECRET_ARN:=}"
+  : "${TEST_RUNNER_ROLE_NAME:=Section0LiveTest-${RUN_ID}}"
+  : "${TEST_RUNNER_PROFILE_NAME:=$TEST_RUNNER_ROLE_NAME}"
+  : "${REBUILD_MARKER:=}"
+}
+
 load_state "$STATE_FILE_ARG"
-export AWS_PROFILE AWS_REGION
-export AWS_PAGER=""
-: "${ARTIFACT_DIR:=$(dirname "$STATE_FILE_ARG")}"
-: "${RUN_ID:=unknown}"
-: "${REPO_ROOT:=}"
-: "${CDK_DIR:=}"
-: "${ACCOUNT_ID:=}"
-: "${BOOTSTRAP_CREATED:=false}"
-: "${OIDC_SECRET_NAME:=section0-live-${RUN_ID}-oidc}"
-: "${OIDC_SECRET_ARN:=}"
-: "${TEST_RUNNER_ROLE_NAME:=Section0LiveTest-${RUN_ID}}"
-: "${TEST_RUNNER_PROFILE_NAME:=$TEST_RUNNER_ROLE_NAME}"
-: "${REBUILD_MARKER:=}"
+apply_state_defaults
+
+# Stack deletion order, reverse of the dependency order in cdk/bin/app.ts.
+# BuildMachine depends on EgressFirewall when the firewall is enabled, and
+# Secrets depends on Database (the postgres_url secret).
+APP_STACKS_REVERSE=(
+  ClaudeGatewayAdminConsoleStack
+  ClaudeGatewayStack
+  ClaudeGatewayBuildMachineStack
+  ClaudeGatewayEgressFirewallStack
+  ClaudeGatewaySecretsStack
+  ClaudeGatewayDatabaseStack
+  ClaudeGatewayConnectivityStack
+  ClaudeGatewayKeysStack
+  ClaudeGatewayNetworkStack
+)
 
 TEARDOWN_ERRORS=0
 mkdir -p "$ARTIFACT_DIR"
 exec 9>"$ARTIFACT_DIR/teardown.lock"
 if ! flock -n 9; then
-  log "Another teardown is already running for $RUN_ID"
-  exit 0
+  # Non-zero on purpose: a held lock means this invocation verified
+  # nothing, so the caller must not record the teardown as passed.
+  warn "Another teardown is already running for $RUN_ID"
+  exit 75
 fi
 
 log "Starting teardown for $RUN_ID"
@@ -205,28 +231,63 @@ remove_rebuild_marker() {
   fi
 }
 
+# Probe and customer-gateway instances carry the run tag. Image-builder
+# instances are launched by the stack's Lambda and carry only
+# claude-gateway-build-machine=<stack>; an interrupted build can leave one.
+tagged_instance_ids() {
+  local filter
+  for filter in "Name=tag:Section0LiveTest,Values=$RUN_ID" \
+      'Name=tag:claude-gateway-build-machine,Values=ClaudeGatewayBuildMachineStack'; do
+    aws_cli ec2 describe-instances \
+      --filters "$filter" \
+        'Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down' \
+      --query 'Reservations[].Instances[].InstanceId' --output text
+  done | tr '\t' '\n' | sed '/^$/d;/^None$/d' | sort -u | tr '\n' ' '
+}
+
 terminate_tagged_instances() {
   local instance_ids
-  instance_ids=$(aws_cli ec2 describe-instances \
-    --filters "Name=tag:Section0LiveTest,Values=$RUN_ID" \
-      'Name=instance-state-name,Values=pending,running,stopping,stopped' \
-    --query 'Reservations[].Instances[].InstanceId' --output text)
-  if [[ -n "$instance_ids" && "$instance_ids" != "None" ]]; then
-    log "Terminating test instances: $instance_ids"
+  instance_ids=$(tagged_instance_ids)
+  if [[ -n "${instance_ids// /}" ]]; then
+    log "Terminating test and build instances: $instance_ids"
+    # shellcheck disable=SC2086
     aws_cli ec2 terminate-instances --instance-ids $instance_ids >/dev/null
+    # shellcheck disable=SC2086
     aws_cli ec2 wait instance-terminated --instance-ids $instance_ids
   fi
 }
 
+security_group_exists() {
+  aws_cli ec2 describe-security-groups --group-ids "$1" >/dev/null 2>&1
+}
+
+# ENIs of just-terminated instances are released asynchronously, so a
+# security-group delete can fail with DependencyViolation for a while.
+# Retry, and fail the step if a group still exists: a leftover probe group
+# in the application VPC makes the NetworkStack delete fail later.
+delete_security_group_with_retry() {
+  local group_id="$1"
+  local attempt
+  for attempt in $(seq 1 12); do
+    security_group_exists "$group_id" || return 0
+    aws_cli ec2 delete-security-group --group-id "$group_id" >/dev/null 2>&1 && return 0
+    sleep 15
+  done
+  security_group_exists "$group_id" || return 0
+  printf 'Security group %s could not be deleted\n' "$group_id" >&2
+  return 1
+}
+
 delete_tagged_security_groups() {
-  local group_ids group_id
+  local group_ids group_id status=0
   group_ids=$(aws_cli ec2 describe-security-groups \
     --filters "Name=tag:Section0LiveTest,Values=$RUN_ID" \
     --query 'SecurityGroups[].GroupId' --output text)
   for group_id in $group_ids; do
     [[ -z "$group_id" || "$group_id" == "None" ]] && continue
-    aws_cli ec2 delete-security-group --group-id "$group_id" >/dev/null 2>&1 || true
+    delete_security_group_with_retry "$group_id" || status=1
   done
+  return "$status"
 }
 
 delete_test_runner_identity() {
@@ -237,20 +298,48 @@ delete_test_runner_identity() {
     aws_cli iam delete-instance-profile \
       --instance-profile-name "$TEST_RUNNER_PROFILE_NAME" >/dev/null 2>&1 || true
   fi
-  if [[ -n "$TEST_RUNNER_ROLE_NAME" ]]; then
+  if [[ -n "$TEST_RUNNER_ROLE_NAME" ]] && \
+      aws_cli iam get-role --role-name "$TEST_RUNNER_ROLE_NAME" >/dev/null 2>&1; then
     aws_cli iam detach-role-policy \
       --role-name "$TEST_RUNNER_ROLE_NAME" \
       --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore >/dev/null 2>&1 || true
-    aws_cli iam delete-role --role-name "$TEST_RUNNER_ROLE_NAME" >/dev/null 2>&1 || true
+    # An interrupted customer-gateway configuration can leave the inline
+    # PSK-read policy behind; delete-role fails with DeleteConflict while
+    # any inline policy remains.
+    local policy_name
+    for policy_name in $(aws_cli iam list-role-policies --role-name "$TEST_RUNNER_ROLE_NAME" \
+        --query 'PolicyNames[]' --output text); do
+      [[ -z "$policy_name" || "$policy_name" == "None" ]] && continue
+      aws_cli iam delete-role-policy --role-name "$TEST_RUNNER_ROLE_NAME" \
+        --policy-name "$policy_name"
+    done
+    aws_cli iam delete-role --role-name "$TEST_RUNNER_ROLE_NAME" >/dev/null
   fi
+}
+
+modify_cluster_deletion_protection_off() {
+  aws_cli rds modify-db-cluster --db-cluster-identifier "$1" \
+    --no-deletion-protection --apply-immediately >/dev/null
 }
 
 disable_aurora_deletion_protection() {
   [[ -s "$ARTIFACT_DIR/cluster-id" ]] || return 0
-  local cluster_id
+  local cluster_id status
   cluster_id=$(cat "$ARTIFACT_DIR/cluster-id")
-  aws_cli rds modify-db-cluster --db-cluster-identifier "$cluster_id" \
-    --no-deletion-protection >/dev/null
+  status=$(aws_cli rds describe-db-clusters --db-cluster-identifier "$cluster_id" \
+    --query 'DBClusters[0].Status' --output text 2>/dev/null || true)
+  if [[ -z "$status" || "$status" == "None" ]]; then
+    log "Aurora cluster $cluster_id no longer exists"
+    return 0
+  fi
+  # modify-db-cluster is rejected while the cluster is creating or
+  # modifying (an interrupted deploy), which would leave deletion
+  # protection on and make the Database stack delete fail.
+  if [[ "$status" != "available" ]]; then
+    log "Waiting for Aurora cluster $cluster_id ($status) to become available"
+    aws_cli rds wait db-cluster-available --db-cluster-identifier "$cluster_id" || true
+  fi
+  retry 10 30 modify_cluster_deletion_protection_off "$cluster_id"
 }
 
 destroy_application_stacks() {
@@ -273,41 +362,70 @@ destroy_application_stacks() {
     -c egressFirewall=true) > "$ARTIFACT_DIR/cdk-destroy.log" 2>&1
 }
 
+stack_status() {
+  aws_cli cloudformation describe-stacks --stack-name "$1" \
+    --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true
+}
+
+# ECS Express Mode removes the shared internal ALB, its security groups
+# and the task ENIs asynchronously after the last service is deleted, so
+# the NetworkStack delete can hit DependencyViolation. Wait until no load
+# balancer or ECS task ENI remains in the application VPC.
+wait_for_vpc_enis_released() {
+  local vpc_id elapsed=0 remaining
+  vpc_id=$(aws_cli ec2 describe-vpcs \
+    --filters "Name=tag:aws:cloudformation:stack-name,Values=ClaudeGatewayNetworkStack" \
+    --query 'Vpcs[0].VpcId' --output text 2>/dev/null || true)
+  [[ -n "$vpc_id" && "$vpc_id" != "None" ]] || return 0
+  while (( elapsed < 900 )); do
+    remaining=$(aws_cli ec2 describe-network-interfaces \
+      --filters "Name=vpc-id,Values=$vpc_id" \
+      --query "NetworkInterfaces[?starts_with(Description || '', 'ELB ') || contains(Description || '', ':ecs:')].NetworkInterfaceId" \
+      --output text 2>/dev/null || true)
+    [[ -z "$remaining" || "$remaining" == "None" ]] && return 0
+    log "Waiting for Express-managed ENIs to be released: $remaining"
+    sleep 30
+    elapsed=$((elapsed + 30))
+  done
+  warn "ENIs still attached in $vpc_id after 15 minutes"
+}
+
+delete_stack_and_wait() {
+  local stack_name="$1"
+  local status
+  status=$(stack_status "$stack_name")
+  [[ -z "$status" || "$status" == "None" || "$status" == "DELETE_COMPLETE" ]] && return 0
+  aws_cli cloudformation delete-stack --stack-name "$stack_name"
+  aws_cli cloudformation wait stack-delete-complete --stack-name "$stack_name" 2>/dev/null || true
+  status=$(stack_status "$stack_name")
+  [[ -z "$status" || "$status" == "None" || "$status" == "DELETE_COMPLETE" ]]
+}
+
+# Delete one stack at a time in reverse dependency order. Deleting them
+# all at once made every producer stack fail with "export in use".
 fallback_delete_stacks() {
-  local stack_name
-  for stack_name in \
-    ClaudeGatewayEgressFirewallStack \
-    ClaudeGatewayAdminConsoleStack \
-    ClaudeGatewayStack \
-    ClaudeGatewayBuildMachineStack \
-    ClaudeGatewaySecretsStack \
-    ClaudeGatewayDatabaseStack \
-    ClaudeGatewayConnectivityStack \
-    ClaudeGatewayKeysStack \
-    ClaudeGatewayNetworkStack; do
-    if aws_cli cloudformation describe-stacks --stack-name "$stack_name" >/dev/null 2>&1; then
-      aws_cli cloudformation delete-stack --stack-name "$stack_name" || true
+  local stack_name status=0
+  wait_for_app_stacks_settled 3600 || true
+  for stack_name in "${APP_STACKS_REVERSE[@]}"; do
+    if [[ "$stack_name" == ClaudeGatewayNetworkStack ]]; then
+      wait_for_vpc_enis_released
+    fi
+    if delete_stack_and_wait "$stack_name"; then
+      continue
+    fi
+    warn "$stack_name did not delete cleanly ($(stack_status "$stack_name")); retrying once"
+    [[ "$stack_name" == ClaudeGatewayNetworkStack ]] && wait_for_vpc_enis_released
+    if ! delete_stack_and_wait "$stack_name"; then
+      echo "$stack_name remains in $(stack_status "$stack_name")" >&2
+      status=1
     fi
   done
-  for stack_name in \
-    ClaudeGatewayEgressFirewallStack \
-    ClaudeGatewayAdminConsoleStack \
-    ClaudeGatewayStack \
-    ClaudeGatewayBuildMachineStack \
-    ClaudeGatewaySecretsStack \
-    ClaudeGatewayDatabaseStack \
-    ClaudeGatewayConnectivityStack \
-    ClaudeGatewayKeysStack \
-    ClaudeGatewayNetworkStack; do
-    if aws_cli cloudformation describe-stacks --stack-name "$stack_name" >/dev/null 2>&1; then
-      aws_cli cloudformation wait stack-delete-complete --stack-name "$stack_name" || true
-    fi
-  done
+  return "$status"
 }
 
 delete_retained_log_groups() {
   local prefix group cluster_id
-  for prefix in /claude-gateway /aws/vendedlogs/claude-gateway; do
+  for prefix in /claude-gateway/ /aws/vendedlogs/claude-gateway/; do
     for group in $(aws_cli logs describe-log-groups --log-group-name-prefix "$prefix" \
         --query 'logGroups[].logGroupName' --output text); do
       [[ -z "$group" || "$group" == "None" ]] && continue
@@ -408,8 +526,23 @@ empty_versioned_bucket() {
   aws_cli s3api delete-bucket --bucket "$bucket" >/dev/null
 }
 
+# Refuse to remove CDKToolkit or schedule the application keys while any
+# application stack still exists: the stacks were deployed with the
+# bootstrap's CloudFormation execution role (without it they cannot be
+# deleted at all), and the Database stack's final snapshot still needs the
+# platform key. A rerun of teardown.sh --state finishes the job.
+require_app_stacks_gone() {
+  local remaining
+  remaining=$(app_stacks_present)
+  if [[ -n "$remaining" && "$remaining" != "None" ]]; then
+    printf 'Skipping: application stacks remain:\n%s\n' "$remaining" >&2
+    return 1
+  fi
+}
+
 cleanup_bootstrap() {
   [[ "$BOOTSTRAP_CREATED" == true ]] || return 0
+  require_app_stacks_gone
   if [[ -n "${BOOTSTRAP_REPOSITORY:-}" ]]; then
     aws_cli ecr delete-repository --repository-name "$BOOTSTRAP_REPOSITORY" --force >/dev/null 2>&1 || true
   fi
@@ -424,6 +557,7 @@ cleanup_bootstrap() {
 
 schedule_test_keys() {
   local key state
+  require_app_stacks_gone
   if [[ -s "$ARTIFACT_DIR/app-key-arns.txt" ]]; then
     while read -r key; do
       [[ -z "$key" ]] && continue
@@ -461,24 +595,18 @@ schedule_test_keys() {
 
 verify_cleanup() {
   local remaining
-  remaining=$(aws_cli cloudformation list-stacks \
-    --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE UPDATE_ROLLBACK_COMPLETE \
-      DELETE_FAILED ROLLBACK_COMPLETE ROLLBACK_FAILED \
-    --query "StackSummaries[?starts_with(StackName,'ClaudeGateway')].StackName" --output text)
+  remaining=$(app_stacks_present)
   [[ -z "$remaining" || "$remaining" == "None" ]] || {
     echo "Application stacks remain: $remaining" >&2; return 1;
   }
 
-  remaining=$(aws_cli ec2 describe-instances \
-    --filters "Name=tag:Section0LiveTest,Values=$RUN_ID" \
-      'Name=instance-state-name,Values=pending,running,stopping,stopped' \
-    --query 'Reservations[].Instances[].InstanceId' --output text)
-  [[ -z "$remaining" || "$remaining" == "None" ]] || {
-    echo "Test instances remain: $remaining" >&2; return 1;
+  remaining=$(tagged_instance_ids)
+  [[ -z "${remaining// /}" ]] || {
+    echo "Test or build instances remain: $remaining" >&2; return 1;
   }
 
   local prefix group_count
-  for prefix in /claude-gateway /aws/vendedlogs/claude-gateway; do
+  for prefix in /claude-gateway/ /aws/vendedlogs/claude-gateway/; do
     group_count=$(aws_cli logs describe-log-groups --log-group-name-prefix "$prefix" \
       --query 'logGroups | length(@)' --output text)
     [[ "$group_count" == "0" ]] || {
@@ -601,11 +729,19 @@ verify_cleanup() {
 }
 
 run_step "Capture exact resource identifiers" capture_resources
+# run_step uses a subshell, so reload what capture_resources discovered and
+# saved (bootstrap bucket/repository/key, tag-discovered fixture IDs,
+# account ID). Without this the parent never sees those values.
+load_state "$STATE_FILE"
+apply_state_defaults
 run_step "Remove local rebuild marker" remove_rebuild_marker
 run_step "Terminate probe and customer-gateway instances" terminate_tagged_instances
 run_step "Delete test security groups" delete_tagged_security_groups
 run_step "Delete test runner IAM identity" delete_test_runner_identity
 run_step "Disable Aurora deletion protection" disable_aurora_deletion_protection
+# An interrupted deploy can leave stacks mid-update; cdk destroy and the
+# fallback both fail on a stack that is still in progress.
+run_step "Wait for in-progress stacks to settle" wait_for_app_stacks_settled
 TEARDOWN_DESTROY_STATUS=0
 set +e
 ( set -e; destroy_application_stacks )

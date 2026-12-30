@@ -202,6 +202,72 @@ assert_match() {
   fi
 }
 
+# retry <attempts> <delay-seconds> <command...>: rerun a command that can
+# fail on eventual consistency (fresh IAM policies or instance profiles,
+# security-group ENI release, SSM registration). Returns the last status.
+retry() {
+  local attempts="$1"
+  local delay="$2"
+  shift 2
+  local attempt=1 status=0
+  while true; do
+    if "$@"; then
+      return 0
+    else
+      status=$?
+    fi
+    if (( attempt >= attempts )); then
+      return "$status"
+    fi
+    sleep "$delay"
+    attempt=$((attempt + 1))
+  done
+}
+
+# Every ClaudeGateway* stack that still exists in any state, including
+# *_IN_PROGRESS, *_FAILED and REVIEW_IN_PROGRESS. Only DELETE_COMPLETE
+# stacks are gone. Prints "name status" lines.
+app_stacks_present() {
+  aws_cli cloudformation list-stacks \
+    --query "StackSummaries[?starts_with(StackName,'ClaudeGateway') && StackStatus!='DELETE_COMPLETE'].[StackName,StackStatus]" \
+    --output text
+}
+
+# Wait until no ClaudeGateway* stack is in an *_IN_PROGRESS state, for
+# example after an interrupted deploy, so teardown does not race it.
+wait_for_app_stacks_settled() {
+  local timeout_seconds="${1:-3600}"
+  local elapsed=0 busy
+  while (( elapsed < timeout_seconds )); do
+    busy=$(app_stacks_present | awk '$2 ~ /_IN_PROGRESS$/ {print $1}')
+    [[ -z "$busy" ]] && return 0
+    log "Waiting for in-progress stacks to settle: $(tr '\n' ' ' <<< "$busy")"
+    sleep 30
+    elapsed=$((elapsed + 30))
+  done
+  printf 'Stacks still in progress after %ss\n' "$timeout_seconds" >&2
+  return 1
+}
+
+# The URL fixers start a second rolling deployment right after each
+# Express service is created or updated, and CloudFormation does not wait
+# for it. Wait for ECS to report the service stable before testing it.
+wait_for_service_stable() {
+  local service_arn="$1"
+  local cluster attempt
+  cluster=$(aws_cli ecs describe-services --services "$service_arn" \
+    --query 'services[0].clusterArn' --output text)
+  for attempt in 1 2 3; do
+    # The waiter polls every 15 seconds for up to 10 minutes.
+    if aws_cli ecs wait services-stable --cluster "$cluster" --services "$service_arn"; then
+      return 0
+    fi
+    log "Service ${service_arn##*/} not stable yet (attempt $attempt)"
+  done
+  printf 'Service %s did not become stable\n' "$service_arn" >&2
+  return 1
+}
+
 wait_for_ssm() {
   local instance_id="$1"
   local timeout_seconds="${2:-300}"
@@ -224,17 +290,27 @@ wait_for_ssm() {
 # Run a shell script through SSM. Standard output is returned on stdout;
 # diagnostics go to stderr. The script must not contain secrets that cannot
 # appear in SSM command history. VPN PSKs are handled separately.
+#
+# AWS-RunShellScript runs its commands with `sh`, which is dash on the
+# Ubuntu customer gateway: `set -o pipefail` and `[[ ]]` fail there. The
+# script is therefore shipped base64-encoded and run with bash by a
+# POSIX-only wrapper, which also avoids every quoting problem.
 ssm_run() {
   local instance_id="$1"
   local script="$2"
   local timeout_seconds="${3:-300}"
-  local parameters command_id status elapsed=0 invocation output errors
+  local parameters command_id status elapsed=0 invocation output errors encoded wrapper
 
-  parameters=$(jq -n --arg script "$script" '{commands: [$script]}')
-  command_id=$(aws_cli ssm send-command \
+  encoded=$(printf '%s\n' "$script" | base64 | tr -d '\n')
+  wrapper="f=/tmp/section0-ssm-\$\$.sh; printf '%s' '${encoded}' | base64 -d > \"\$f\" && bash \"\$f\"; rc=\$?; rm -f \"\$f\"; exit \$rc"
+  parameters=$(jq -n --arg script "$wrapper" --arg timeout "$timeout_seconds" \
+    '{commands: [$script], executionTimeout: [$timeout]}')
+  # --timeout-seconds is the delivery timeout (how long SSM waits for the
+  # agent to start the command); executionTimeout bounds the run itself.
+  command_id=$(retry 6 10 aws_cli ssm send-command \
     --instance-ids "$instance_id" \
     --document-name AWS-RunShellScript \
-    --timeout-seconds "$timeout_seconds" \
+    --timeout-seconds 120 \
     --parameters "$parameters" \
     --query 'Command.CommandId' --output text)
 

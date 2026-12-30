@@ -60,12 +60,22 @@ create_customer_gateway() {
 #!/bin/bash
 set -euxo pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y strongswan frr
+# The instance has no public IP until the runner associates the Elastic
+# IP after instance-running, and cloud-init can reach this script first.
+# Wait for Internet access instead of failing the first apt-get.
+for attempt in $(seq 1 60); do
+  if curl -sS --max-time 5 -o /dev/null http://archive.ubuntu.com/ubuntu/; then
+    break
+  fi
+  sleep 10
+done
+apt-get -o Acquire::Retries=5 update
+# awscli and jq are used by the configuration script to fetch the PSKs.
+apt-get -o Acquire::Retries=5 install -y strongswan frr jq awscli
 systemctl enable strongswan-starter frr
 EOF
 
-  TEST_INSTANCE_ID=$(aws_cli ec2 run-instances \
+  TEST_INSTANCE_ID=$(retry 8 10 aws_cli ec2 run-instances \
     --image-id "$ubuntu_ami" \
     --instance-type t3.micro \
     --private-ip-address 10.250.0.10 \
@@ -76,7 +86,7 @@ EOF
     --no-associate-public-ip-address \
     --metadata-options 'HttpTokens=required,HttpEndpoint=enabled' \
     --user-data "file://$user_data" \
-    --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=8,VolumeType=gp3,DeleteOnTermination=true}' \
+    --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=8,VolumeType=gp3,DeleteOnTermination=true}' \
     --tag-specifications \
       "ResourceType=instance,Tags=[{Key=Name,Value=section0-live-${RUN_ID}-customer},{Key=Section0LiveTest,Value=$RUN_ID}]" \
       "ResourceType=volume,Tags=[{Key=Name,Value=section0-live-${RUN_ID}-customer},{Key=Section0LiveTest,Value=$RUN_ID}]" \
@@ -102,7 +112,7 @@ EOF
     ssm_run "$TEST_INSTANCE_ID" 'tail -n 200 /var/log/cloud-init-output.log; dpkg -l | grep -E "strongswan|frr" || true' 120 >&2 || true
     return 1
   fi
-  ssm_run "$TEST_INSTANCE_ID" 'dpkg -s strongswan frr >/dev/null' 60 >/dev/null
+  ssm_run "$TEST_INSTANCE_ID" 'dpkg -s strongswan frr jq awscli >/dev/null' 60 >/dev/null
   log "Customer gateway fixture ready at $CUSTOMER_GATEWAY_IP"
 }
 
@@ -118,29 +128,31 @@ configure_customer_gateway() {
   inside1=$(jq -r '.TunnelInsideCidr' <<< "$tunnel1")
   inside2=$(jq -r '.TunnelInsideCidr' <<< "$tunnel2")
 
-  # TunnelInsideCidr is a /30. The customer side is the first usable
-  # address, AWS is the second.
+  # TunnelInsideCidr is a /30. AWS (the virtual private gateway) takes the
+  # first usable address and the customer gateway the second, as in the
+  # VPN's downloadable configuration. Swapping them keeps BGP from ever
+  # establishing.
   local cidr1_base cidr2_base local_inside1 local_inside2 peer_inside1 peer_inside2
   cidr1_base=${inside1%/*}
   cidr2_base=${inside2%/*}
   local_inside1=$(python3 - "$cidr1_base" <<'PY'
 import ipaddress, sys
-print(ipaddress.ip_network(sys.argv[1] + '/30')[1])
+print(ipaddress.ip_network(sys.argv[1] + '/30')[2])
 PY
 )
   peer_inside1=$(python3 - "$cidr1_base" <<'PY'
 import ipaddress, sys
-print(ipaddress.ip_network(sys.argv[1] + '/30')[2])
+print(ipaddress.ip_network(sys.argv[1] + '/30')[1])
 PY
 )
   local_inside2=$(python3 - "$cidr2_base" <<'PY'
 import ipaddress, sys
-print(ipaddress.ip_network(sys.argv[1] + '/30')[1])
+print(ipaddress.ip_network(sys.argv[1] + '/30')[2])
 PY
 )
   peer_inside2=$(python3 - "$cidr2_base" <<'PY'
 import ipaddress, sys
-print(ipaddress.ip_network(sys.argv[1] + '/30')[2])
+print(ipaddress.ip_network(sys.argv[1] + '/30')[1])
 PY
 )
 
@@ -154,7 +166,8 @@ PY
     Version: "2012-10-17",
     Statement: [
       {Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: [$psk1, $psk2]},
-      {Effect: "Allow", Action: "kms:Decrypt", Resource: $key}
+      {Effect: "Allow", Action: "kms:Decrypt", Resource: $key},
+      {Effect: "Allow", Action: "ec2:DescribeVpnConnections", Resource: "*"}
     ]
   }')
   aws_cli iam put-role-policy \
@@ -181,7 +194,8 @@ PY
   local remote_config
   remote_config=$(cat <<EOF
 set -euo pipefail
-cat > /etc/strongswan/ipsec.conf <<'IPSEC'
+# Ubuntu's strongswan-starter reads /etc/ipsec.conf and /etc/ipsec.secrets.
+cat > /etc/ipsec.conf <<'IPSEC'
 config setup
   charondebug="ike 1, knl 1, cfg 1"
 
@@ -204,27 +218,69 @@ conn aws-tunnel-1
   right=${outside1}
   rightid=${outside1}
   mark=1
-  leftupdown=/etc/strongswan/vti1-updown.sh
+  leftupdown=/etc/ipsec.d/vti1-updown.sh
 
 conn aws-tunnel-2
   right=${outside2}
   rightid=${outside2}
   mark=2
-  leftupdown=/etc/strongswan/vti2-updown.sh
+  leftupdown=/etc/ipsec.d/vti2-updown.sh
 IPSEC
-PSK1=\$(aws secretsmanager get-secret-value --region ${AWS_REGION} --secret-id '${psk_arn1}' --query SecretString --output text | jq -r '.preSharedKey')
-PSK2=\$(aws secretsmanager get-secret-value --region ${AWS_REGION} --secret-id '${psk_arn2}' --query SecretString --output text | jq -r '.preSharedKey')
-if [[ -z "\$PSK1" || -z "\$PSK2" ]]; then
-  echo "Failed to retrieve VPN PSKs" >&2
+# With 0.0.0.0/0 traffic selectors, strongSwan's default install_routes
+# puts a default route in table 220, which is consulted before the main
+# table and would send all traffic (SSM included) into the tunnels. The
+# VTI interfaces and FRR own the routing instead.
+cat > /etc/strongswan.d/charon-section0.conf <<'CHARON'
+charon {
+  install_routes = no
+}
+CHARON
+
+# The inline PSK-read policy was attached moments ago; retry while IAM
+# propagates.
+fetch_secret() {
+  local arn="\$1" value="" attempt
+  for attempt in \$(seq 1 12); do
+    if value=\$(aws secretsmanager get-secret-value --region ${AWS_REGION} --secret-id "\$arn" \
+        --query SecretString --output text 2>/dev/null | jq -r '.preSharedKey'); then
+      if [[ -n "\$value" && "\$value" != "null" ]]; then
+        printf '%s' "\$value"
+        return 0
+      fi
+    fi
+    sleep 10
+  done
+  return 1
+}
+S1=\$(fetch_secret '${psk_arn1}') || { echo "Failed to read tunnel 1 PSK secret" >&2; exit 1; }
+S2=\$(fetch_secret '${psk_arn2}') || { echo "Failed to read tunnel 2 PSK secret" >&2; exit 1; }
+# The Tunnel1/Tunnel2 secrets follow the template's tunnel order, which is
+# not guaranteed to match DescribeVpnConnections' TunnelOptions order.
+# Match each secret to the outside IP whose deployed PSK it equals; this
+# also proves the operator copies match what the VPN uses.
+VPN_JSON=\$(aws ec2 describe-vpn-connections --region ${AWS_REGION} --vpn-connection-ids ${VPN_CONNECTION_ID} --output json)
+WANT1=\$(jq -r --arg ip '${outside1}' '.VpnConnections[0].Options.TunnelOptions[] | select(.OutsideIpAddress == \$ip) | .PreSharedKey // empty' <<< "\$VPN_JSON")
+WANT2=\$(jq -r --arg ip '${outside2}' '.VpnConnections[0].Options.TunnelOptions[] | select(.OutsideIpAddress == \$ip) | .PreSharedKey // empty' <<< "\$VPN_JSON")
+unset VPN_JSON
+if [[ -z "\$WANT1" || -z "\$WANT2" ]]; then
+  echo "DescribeVpnConnections did not return tunnel PSKs; using template order" >&2
+  PSK1="\$S1"; PSK2="\$S2"
+elif [[ "\$S1" == "\$WANT1" && "\$S2" == "\$WANT2" ]]; then
+  PSK1="\$S1"; PSK2="\$S2"
+elif [[ "\$S1" == "\$WANT2" && "\$S2" == "\$WANT1" ]]; then
+  PSK1="\$S2"; PSK2="\$S1"
+else
+  echo "The PSK secrets do not match the deployed VPN tunnels" >&2
   exit 1
 fi
-cat > /etc/strongswan/ipsec.secrets <<SECRETS
+unset S1 S2 WANT1 WANT2
+cat > /etc/ipsec.secrets <<SECRETS
 ${CUSTOMER_GATEWAY_IP} ${outside1} : PSK "\${PSK1}"
 ${CUSTOMER_GATEWAY_IP} ${outside2} : PSK "\${PSK2}"
 SECRETS
-chmod 600 /etc/strongswan/ipsec.secrets
+chmod 600 /etc/ipsec.secrets
 unset PSK1 PSK2
-cat > /etc/strongswan/vti1-updown.sh <<'VTI1'
+cat > /etc/ipsec.d/vti1-updown.sh <<'VTI1'
 #!/bin/bash
 case "\$PLUTO_VERB" in
   up-client|up-host)
@@ -241,7 +297,7 @@ case "\$PLUTO_VERB" in
     ;;
 esac
 VTI1
-cat > /etc/strongswan/vti2-updown.sh <<'VTI2'
+cat > /etc/ipsec.d/vti2-updown.sh <<'VTI2'
 #!/bin/bash
 case "\$PLUTO_VERB" in
   up-client|up-host)
@@ -258,14 +314,24 @@ case "\$PLUTO_VERB" in
     ;;
 esac
 VTI2
-chmod +x /etc/strongswan/vti1-updown.sh /etc/strongswan/vti2-updown.sh
+chmod +x /etc/ipsec.d/vti1-updown.sh /etc/ipsec.d/vti2-updown.sh
 sysctl -qw net.ipv4.ip_forward=1
 sed -i 's/^bgpd=no/bgpd=yes/; s/^zebra=no/zebra=yes/' /etc/frr/daemons
+# Routes learned over BGP point at the VTI interfaces, so without a source
+# hint the kernel would source probe traffic from the 169.254.x.x tunnel
+# address. The VPC has no route back to it, and the security groups and
+# NACLs only allow ${ON_PREM_CIDR}. Install BGP routes with src
+# 10.250.0.10 instead. Only ${ON_PREM_CIDR} is advertised: redistributing
+# connected routes would also announce the tunnel /30s.
 cat > /etc/frr/frr.conf <<'FRR'
 frr defaults traditional
 hostname section0-customer-gateway
 log stdout
 service integrated-vtysh-config
+route-map SECTION0-SRC permit 10
+ set src 10.250.0.10
+exit
+ip protocol bgp route-map SECTION0-SRC
 router bgp ${CUSTOMER_ASN}
  bgp router-id 10.250.0.10
  no bgp ebgp-requires-policy
@@ -277,7 +343,6 @@ router bgp ${CUSTOMER_ASN}
   network ${ON_PREM_CIDR}
   neighbor ${peer_inside1} activate
   neighbor ${peer_inside2} activate
-  redistribute connected
  exit-address-family
 FRR
 chown frr:frr /etc/frr/frr.conf
@@ -295,7 +360,7 @@ EOF
 
   log "Waiting for both VPN tunnels and BGP routes"
   local elapsed=0 status routes
-  while (( elapsed < 420 )); do
+  while (( elapsed < 900 )); do
     status=$(aws_cli ec2 describe-vpn-connections --vpn-connection-ids "$VPN_CONNECTION_ID" \
       --query 'VpnConnections[0].VgwTelemetry[].Status' --output text)
     routes=$(aws_cli ec2 describe-vpn-connections --vpn-connection-ids "$VPN_CONNECTION_ID" \

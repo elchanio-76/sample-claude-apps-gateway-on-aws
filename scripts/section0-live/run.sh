@@ -22,6 +22,11 @@ AWS_PROFILE="sandbox"
 AWS_REGION="eu-north-1"
 TEARDOWN_REQUIRED=false
 OIDC_SECRET_VALUE=""
+DEPLOY_PID=""
+REPORT_WRITTEN=false
+# Upper bound for one `cdk deploy --all`. A normal deploy takes 30-45
+# minutes; custom resources and ECS waits can otherwise hang for hours.
+DEPLOY_TIMEOUT_SECONDS=$((150 * 60))
 
 usage() {
   cat <<'EOF'
@@ -71,9 +76,30 @@ teardown_entrypoint() {
   "$SCRIPT_DIR/teardown.sh" --state "$STATE_FILE"
 }
 
+# cdk deploy runs in its own process group (see deploy_all). Stop it and
+# let CloudFormation finish whatever it was doing before teardown starts;
+# otherwise stacks created after cdk destroy passes them are left behind.
+stop_background_deploy() {
+  [[ -n "$DEPLOY_PID" ]] || return 0
+  if kill -0 "$DEPLOY_PID" 2>/dev/null; then
+    warn "Stopping the running cdk deploy (process group $DEPLOY_PID)"
+    kill -TERM -- "-$DEPLOY_PID" 2>/dev/null || true
+    local waited=0
+    while kill -0 "$DEPLOY_PID" 2>/dev/null && (( waited < 60 )); do
+      sleep 2
+      waited=$((waited + 2))
+    done
+    kill -KILL -- "-$DEPLOY_PID" 2>/dev/null || true
+  fi
+  wait "$DEPLOY_PID" 2>/dev/null || true
+  DEPLOY_PID=""
+  wait_for_app_stacks_settled 3600 || warn "Some stacks are still in progress; teardown will wait again"
+}
+
 on_exit() {
   local status=$?
   trap - EXIT
+  stop_background_deploy
   if [[ "$TEARDOWN_REQUIRED" == true ]]; then
     warn "Running teardown from exit trap"
     if teardown_entrypoint; then
@@ -83,12 +109,19 @@ on_exit() {
       status=1
     fi
   fi
+  if [[ "$REPORT_WRITTEN" != true ]]; then
+    generate_report || true
+  fi
   exit "$status"
 }
 trap on_exit EXIT
+# Turn Ctrl-C and SIGTERM into a normal exit, so the EXIT trap always
+# stops the deploy, tears down, and writes the report.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 preflight() {
-  require_commands aws jq curl ssh-keygen openssl python3 timeout
+  require_commands aws jq curl ssh-keygen openssl python3 timeout flock setsid base64 comm
   [[ "$AWS_REGION" == eu-* ]] || die "Section 0 requires an EU region, got $AWS_REGION"
   select_node26
 
@@ -97,14 +130,13 @@ preflight() {
   log "Target account $ACCOUNT_ID in $AWS_REGION using profile $AWS_PROFILE"
 
   local existing
-  existing=$(aws_cli cloudformation list-stacks \
-    --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE UPDATE_ROLLBACK_COMPLETE \
-      DELETE_FAILED ROLLBACK_COMPLETE ROLLBACK_FAILED \
-    --query "StackSummaries[?starts_with(StackName,'ClaudeGateway')].StackName" --output text)
+  # Any state except DELETE_COMPLETE, including a previous run that is
+  # still DELETE_IN_PROGRESS.
+  existing=$(app_stacks_present)
   [[ -z "$existing" || "$existing" == "None" ]] || die "Existing ClaudeGateway stacks in $AWS_REGION: $existing"
 
   local prefix
-  for prefix in /claude-gateway /aws/vendedlogs/claude-gateway; do
+  for prefix in /claude-gateway/ /aws/vendedlogs/claude-gateway/; do
     existing=$(aws_cli logs describe-log-groups --log-group-name-prefix "$prefix" \
       --query 'logGroups[].logGroupName' --output text)
     [[ -z "$existing" || "$existing" == "None" ]] || die "Existing log groups under $prefix: $existing"
@@ -220,13 +252,24 @@ deploy_all() {
   )
 
   log "Starting CDK deploy; log: $log_file"
-  (cd "$CDK_DIR" && npx cdk deploy --all --require-approval never \
+  # setsid puts cdk and its children in their own process group, so an
+  # interrupt or timeout can stop all of them (see stop_background_deploy).
+  # Background jobs in a non-interactive shell otherwise ignore SIGINT.
+  (cd "$CDK_DIR" && exec setsid npx cdk deploy --all --require-approval never \
     --tags "Section0LiveTest=$RUN_ID" "${context[@]}") > "$log_file" 2>&1 &
-  local deploy_pid=$!
+  DEPLOY_PID=$!
+  local deploy_pid=$DEPLOY_PID
+  local deploy_started=$SECONDS
   local observation_file="$ARTIFACT_DIR/build-instance-observations.jsonl"
   touch "$observation_file"
 
   while kill -0 "$deploy_pid" 2>/dev/null; do
+    if (( SECONDS - deploy_started > DEPLOY_TIMEOUT_SECONDS )); then
+      warn "cdk deploy exceeded $((DEPLOY_TIMEOUT_SECONDS / 60)) minutes"
+      tail -n 100 "$log_file" >&2 || true
+      stop_background_deploy
+      return 1
+    fi
     local observed
     observed=$(aws_cli ec2 describe-instances \
       --filters 'Name=tag:claude-gateway-build-machine,Values=ClaudeGatewayBuildMachineStack' \
@@ -239,11 +282,25 @@ deploy_all() {
     sleep 20
   done
 
-  if ! wait "$deploy_pid"; then
+  local deploy_status=0
+  wait "$deploy_pid" || deploy_status=$?
+  DEPLOY_PID=""
+  if [[ "$deploy_status" -ne 0 ]]; then
     tail -n 100 "$log_file" >&2 || true
     return 1
   fi
   log "CDK deploy completed"
+}
+
+# The URL fixers start a second rolling deployment of each Express service
+# that CloudFormation does not wait for. Test only stable services.
+wait_for_application_services() {
+  local console_service
+  console_service=$(find_service_by_stack ClaudeGatewayAdminConsoleStack)
+  assert_not_empty "$console_service" "admin console service ARN"
+  log "Waiting for the gateway and admin console services to be stable"
+  wait_for_service_stable "$GATEWAY_SERVICE_ARN"
+  wait_for_service_stable "$console_service"
 }
 
 collect_deployment_outputs() {
@@ -260,8 +317,14 @@ trigger_rebuild() {
   REBUILD_MARKER="$REPO_ROOT/gateway/.section0-live-rebuild-${RUN_ID}"
   printf 'Disposable Section 0 rebuild marker for %s\n' "$RUN_ID" > "$REBUILD_MARKER"
   save_state
+  # Evidence for test_post_rebuild: the image and build instances before.
+  stack_output ClaudeGatewayBuildMachineStack GatewayImageUri \
+    > "$ARTIFACT_DIR/pre-rebuild-gateway-image.txt"
+  jq -r '.InstanceId' "$ARTIFACT_DIR/build-instance-observations.jsonl" | sort -u \
+    > "$ARTIFACT_DIR/pre-rebuild-build-instances.txt"
   log "Triggering a fresh image build under the egress firewall"
   deploy_all "$ARTIFACT_DIR/redeploy.log"
+  wait_for_application_services
   rm -f "$REBUILD_MARKER"
   REBUILD_MARKER=""
   save_state
@@ -292,6 +355,7 @@ generate_report() {
     echo "- 0.10 approximately 100-session streaming load test"
     echo "- Local migration upgrade/rollback test (already completed separately)"
   } > "$report"
+  REPORT_WRITTEN=true
   log "Report written to $report"
 }
 
@@ -304,6 +368,7 @@ main() {
   create_customer_gateway
   deploy_all "$ARTIFACT_DIR/deploy.log"
   collect_deployment_outputs
+  wait_for_application_services
   create_test_runners
   configure_customer_gateway
 
@@ -314,6 +379,7 @@ main() {
   run_test "Aurora hardening" test_database
   run_test "OIDC client secret handling" test_oidc_secret
   run_test "Log retention and encryption" test_log_retention
+  run_test "Services keep audit log groups after the URL fix" test_service_log_configuration
   run_test "ECR immutability and digest deployment" test_ecr
   run_test "EU-only Bedrock IAM and profile inventory" test_eu_residency
   run_test "Site-to-Site VPN and tunnel failover" test_vpn

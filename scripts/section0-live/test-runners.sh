@@ -30,9 +30,8 @@ create_test_runner_identity() {
     --role-name "$TEST_RUNNER_ROLE_NAME"
   aws_cli iam wait instance-profile-exists \
     --instance-profile-name "$TEST_RUNNER_PROFILE_NAME"
-  # IAM instance-profile propagation is eventually consistent. Launching
-  # immediately can otherwise fail with an InvalidIAMInstanceProfile error.
-  sleep 10
+  # IAM instance-profile propagation is eventually consistent; the launches
+  # retry on the resulting InvalidParameterValue errors.
   save_state
   log "Created test runner identity $TEST_RUNNER_ROLE_NAME"
 }
@@ -48,7 +47,9 @@ launch_probe_instance() {
   local name="$2"
   local ami_id instance_id
   ami_id=$(latest_al2023_ami)
-  instance_id=$(aws_cli ec2 run-instances \
+  # The instance profile was created moments ago; RunInstances rejects it
+  # until IAM has propagated it, so retry rather than rely on a fixed sleep.
+  instance_id=$(retry 8 10 aws_cli ec2 run-instances \
     --image-id "$ami_id" \
     --instance-type t3.micro \
     --subnet-id "$subnet_id" \

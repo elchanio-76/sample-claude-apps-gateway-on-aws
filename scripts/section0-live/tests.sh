@@ -39,13 +39,10 @@ find_service_by_stack() {
 active_task_definition() {
   local service_arn="$1"
   local task_definition
+  # JMESPath's fallback operator is ||; jq's // is a syntax error here.
   task_definition=$(aws_cli ecs describe-services --services "$service_arn" \
-    --query 'services[0].taskDefinition // services[0].taskDefinitionArn // services[0].deployments[0].taskDefinition' \
+    --query 'services[0].taskDefinition || services[0].deployments[0].taskDefinition' \
     --output text 2>/dev/null || true)
-  if [[ -z "$task_definition" || "$task_definition" == "None" ]]; then
-    task_definition=$(aws_cli ecs describe-express-gateway-service --service-arn "$service_arn" \
-      --query 'service.taskDefinitionArn // service.taskDefinition' --output text 2>/dev/null || true)
-  fi
   if [[ -z "$task_definition" || "$task_definition" == "None" ]]; then
     return 1
   fi
@@ -265,7 +262,7 @@ test_network_firewall() {
     --filters "Name=vpc-id,Values=$vpc_id" 'Name=route.gateway-id,Values=igw-*' \
     --query 'RouteTables[].RouteTableId' --output text)
   return_route_count=$(aws_cli ec2 describe-route-tables --route-table-ids $public_route_tables \
-    --query 'RouteTables[].Routes[?VpcEndpointId!=`null`] | length(@)' --output text)
+    --query 'RouteTables[].Routes[?VpcEndpointId!=`null`][] | length(@)' --output text)
   [[ "$return_route_count" -ge 1 ]] || { echo "No symmetric firewall return routes found" >&2; return 1; }
 
   local probe result
@@ -320,19 +317,27 @@ test_oidc_secret() {
     echo "OIDC placeholder value leaked into CDK output or context" >&2
     return 1
   fi
-  if [[ -f "$CDK_DIR/cdk.context.json" ]] && grep -n 'oidcClientSecret=' "$CDK_DIR/cdk.context.json" >/dev/null; then
+  if [[ -f "$CDK_DIR/cdk.context.json" ]] && \
+      jq -e 'has("oidcClientSecret")' "$CDK_DIR/cdk.context.json" >/dev/null; then
     echo "Legacy plaintext OIDC context key is present" >&2
     return 1
   fi
+  # The gateway must reference the pre-created secret by ARN.
+  local gateway_td secret_ref
+  gateway_td=$(active_task_definition "$GATEWAY_SERVICE_ARN")
+  secret_ref=$(aws_cli ecs describe-task-definition --task-definition "$gateway_td" \
+    --query "taskDefinition.containerDefinitions[0].secrets[?name=='OIDC_CLIENT_SECRET'].valueFrom | [0]" \
+    --output text)
+  assert_eq "$OIDC_SECRET_ARN" "$secret_ref" "gateway OIDC_CLIENT_SECRET reference"
 }
 
 test_log_retention() {
   local audit all_groups expected name retention kms
   audit=$(stack_output ClaudeGatewayKeysStack AuditKeyArn)
   all_groups="$ARTIFACT_DIR/log-groups.json"
-  aws_cli logs describe-log-groups --log-group-name-prefix /claude-gateway \
+  aws_cli logs describe-log-groups --log-group-name-prefix /claude-gateway/ \
     --query 'logGroups[]' > "$all_groups"
-  aws_cli logs describe-log-groups --log-group-name-prefix /aws/vendedlogs/claude-gateway \
+  aws_cli logs describe-log-groups --log-group-name-prefix /aws/vendedlogs/claude-gateway/ \
     --query 'logGroups[]' > "$ARTIFACT_DIR/vended-log-groups.json"
   jq -s 'add' "$all_groups" "$ARTIFACT_DIR/vended-log-groups.json" > "$all_groups.tmp"
   mv "$all_groups.tmp" "$all_groups"
@@ -405,6 +410,35 @@ test_ecr() {
   assert_eq "$console_image" "$console_td_image" "console running image"
 }
 
+# The URL fixers update each Express service right after creation. They
+# must keep awsLogsConfiguration, or the services would log to a default
+# group without the audit key or 400-day retention (PLAN 0.12).
+test_service_log_configuration() {
+  local console_service service expected td group
+  console_service=$(find_service_by_stack ClaudeGatewayAdminConsoleStack)
+  assert_not_empty "$console_service" "admin console service ARN"
+  for pair in "$GATEWAY_SERVICE_ARN|/claude-gateway/gateway" "$console_service|/claude-gateway/admin-console"; do
+    service=${pair%%|*}
+    expected=${pair##*|}
+    td=$(active_task_definition "$service")
+    group=$(aws_cli ecs describe-task-definition --task-definition "$td" \
+      --query 'taskDefinition.containerDefinitions[0].logConfiguration.options."awslogs-group"' \
+      --output text)
+    assert_eq "$expected" "$group" "${service##*/} log group"
+  done
+  # The fixer must also have replaced the placeholder URL.
+  local env_url
+  td=$(active_task_definition "$GATEWAY_SERVICE_ARN")
+  env_url=$(aws_cli ecs describe-task-definition --task-definition "$td" \
+    --query "taskDefinition.containerDefinitions[0].environment[?name=='GATEWAY_PUBLIC_URL'].value | [0]" \
+    --output text)
+  assert_eq "$GATEWAY_ENDPOINT" "$env_url" "GATEWAY_PUBLIC_URL"
+}
+
+decision_for() {
+  jq -r --arg arn "$2" '.EvaluationResults[] | select(.EvalResourceName == $arn) | .EvalDecision' <<< "$1"
+}
+
 test_eu_residency() {
   local profiles required
   profiles=$(aws_cli bedrock list-inference-profiles --type-equals SYSTEM_DEFINED \
@@ -429,14 +463,14 @@ test_eu_residency() {
   result=$(aws_cli iam simulate-principal-policy --policy-source-arn "$task_role" \
     --action-names bedrock:InvokeModel \
     --resource-arns "$home_profile" "$eu_fm" --output json)
-  assert_eq "allowed" "$(jq -r '.EvaluationResults[0].EvalDecision' <<< "$result")" "EU profile simulation"
-  assert_eq "allowed" "$(jq -r '.EvaluationResults[1].EvalDecision' <<< "$result")" "EU foundation model simulation"
+  assert_eq "allowed" "$(decision_for "$result" "$home_profile")" "EU profile simulation"
+  assert_eq "allowed" "$(decision_for "$result" "$eu_fm")" "EU foundation model simulation"
 
   result=$(aws_cli iam simulate-principal-policy --policy-source-arn "$task_role" \
     --action-names bedrock:InvokeModel \
     --resource-arns "$non_eu_profile" "$non_eu_fm" --output json)
-  assert_eq "explicitDeny" "$(jq -r '.EvaluationResults[0].EvalDecision' <<< "$result")" "US profile simulation"
-  assert_eq "explicitDeny" "$(jq -r '.EvaluationResults[1].EvalDecision' <<< "$result")" "US foundation model simulation"
+  assert_eq "explicitDeny" "$(decision_for "$result" "$non_eu_profile")" "US profile simulation"
+  assert_eq "explicitDeny" "$(decision_for "$result" "$non_eu_fm")" "US foundation model simulation"
 
   if [[ -n "${BOOTSTRAP_BUCKET:-}" ]]; then
     local location
@@ -446,11 +480,55 @@ test_eu_residency() {
   fi
 }
 
+# Poll a CloudWatch alarm until it reaches the wanted state. With a
+# since-epoch argument, the state change must also be newer than that
+# moment, so an alarm that was already in that state cannot satisfy it.
+wait_for_alarm_state() {
+  local alarm_name="$1"
+  local wanted="$2"
+  local timeout_seconds="$3"
+  local since_epoch="${4:-0}"
+  local elapsed=0 alarm state updated updated_epoch
+  while (( elapsed < timeout_seconds )); do
+    alarm=$(aws_cli cloudwatch describe-alarms --alarm-names "$alarm_name" \
+      --query 'MetricAlarms[0].[StateValue,StateUpdatedTimestamp]' --output text)
+    state=$(awk '{print $1}' <<< "$alarm")
+    updated=$(awk '{print $2}' <<< "$alarm")
+    updated_epoch=$(date -u -d "$updated" +%s 2>/dev/null || echo 0)
+    if [[ "$state" == "$wanted" && "$updated_epoch" -ge "$since_epoch" ]]; then
+      return 0
+    fi
+    sleep 30
+    elapsed=$((elapsed + 30))
+  done
+  printf 'Alarm %s did not reach %s after %s (last state %s at %s)\n' \
+    "$alarm_name" "$wanted" "$since_epoch" "$state" "$updated" >&2
+  return 1
+}
+
+wait_for_both_tunnels_up() {
+  local timeout_seconds="${1:-600}"
+  local elapsed=0 vpn_json
+  while (( elapsed < timeout_seconds )); do
+    vpn_json=$(aws_cli ec2 describe-vpn-connections --vpn-connection-ids "$VPN_CONNECTION_ID")
+    if jq -e 'all(.VpnConnections[0].VgwTelemetry[]; .Status == "UP" and .AcceptedRouteCount >= 1)' \
+        <<< "$vpn_json" >/dev/null; then
+      return 0
+    fi
+    sleep 15
+    elapsed=$((elapsed + 15))
+  done
+  echo "Both VPN tunnels did not return to UP with BGP routes" >&2
+  return 1
+}
+
 test_vpn() {
   local vpn_json
   vpn_json=$(aws_cli ec2 describe-vpn-connections --vpn-connection-ids "$VPN_CONNECTION_ID")
   printf '%s\n' "$vpn_json" > "$ARTIFACT_DIR/vpn-connection.json"
-  jq -e 'all(.VpnConnections[0].Options.TunnelOptions[]; (.IkeVersions | map(.Value) | index("ikev2") != null))' <<< "$vpn_json" >/dev/null
+  # IKEv2 only: the version list must be exactly ["ikev2"], not merely
+  # contain it.
+  jq -e 'all(.VpnConnections[0].Options.TunnelOptions[]; (.IkeVersions | map(.Value)) == ["ikev2"])' <<< "$vpn_json" >/dev/null
   jq -e 'all(.VpnConnections[0].VgwTelemetry[]; .Status == "UP" and .AcceptedRouteCount >= 1)' <<< "$vpn_json" >/dev/null
 
   local streams
@@ -467,55 +545,53 @@ test_vpn() {
     [.[] | select(any(.Dimensions[]; .Name == "VpnId" and .Value == $vpn))] | length == 2
   ' <<< "$alarms" >/dev/null
 
+  # The strongSwan conn aws-tunnel-2 was configured from TunnelOptions[1]
+  # (configure_customer_gateway). Use that same outside IP for the alarm;
+  # VgwTelemetry is not guaranteed to be in the same order.
   local outside2 alarm_name
-  outside2=$(jq -r '.VpnConnections[0].VgwTelemetry[1].OutsideIpAddress' <<< "$vpn_json")
+  outside2=$(jq -r '.VpnConnections[0].Options.TunnelOptions[1].OutsideIpAddress' <<< "$vpn_json")
+  assert_not_empty "$outside2" "tunnel 2 outside IP"
   alarm_name=$(jq -r --arg ip "$outside2" '
-    .MetricAlarms[] | select(any(.Dimensions[]; .Name == "TunnelIpAddress" and .Value == $ip)) | .AlarmName
+    .[] | select(any(.Dimensions[]; .Name == "TunnelIpAddress" and .Value == $ip)) | .AlarmName
   ' <<< "$alarms" | head -n 1)
   assert_not_empty "$alarm_name" "tunnel 2 alarm"
 
-  start_readyz_loop "$GATEWAY_ENDPOINT"
-  log "Stopping customer tunnel 2 for failover test"
-  ssm_run "$TEST_INSTANCE_ID" 'ipsec down aws-tunnel-2' 60 >/dev/null
+  # The alarm treats missing data as breaching and was in ALARM while the
+  # tunnels were down during the deploy. Wait for OK first so that a stale
+  # ALARM cannot pass the test.
+  log "Waiting for the tunnel 2 alarm to be OK before the failover test"
+  wait_for_alarm_state "$alarm_name" OK 1500
 
-  local elapsed=0 state
-  while (( elapsed < 1200 )); do
-    state=$(aws_cli cloudwatch describe-alarms --alarm-names "$alarm_name" \
-      --query 'MetricAlarms[0].StateValue' --output text)
-    [[ "$state" == "ALARM" ]] && break
-    sleep 30
-    elapsed=$((elapsed + 30))
-  done
-  [[ "$state" == "ALARM" ]] || { echo "Tunnel alarm did not reach ALARM (state=$state)" >&2; return 1; }
+  # startupAction=start and DPD restart make AWS re-initiate a tunnel that
+  # is only taken down with `ipsec down`. Drop all traffic to and from the
+  # tunnel 2 endpoint so it stays down for the alarm's 3 x 5-minute window.
+  local hold_down release down_at
+  hold_down="iptables -I INPUT -s ${outside2} -j DROP && iptables -I OUTPUT -d ${outside2} -j DROP && (ipsec down aws-tunnel-2 || true)"
+  release="iptables -D INPUT -s ${outside2} -j DROP || true; iptables -D OUTPUT -d ${outside2} -j DROP || true; ipsec up aws-tunnel-2 || true"
+  start_readyz_loop "$GATEWAY_ENDPOINT"
+  down_at=$(date -u +%s)
+  log "Holding customer tunnel 2 ($outside2) down for the failover test"
+  ssm_run "$TEST_INSTANCE_ID" "$hold_down" 60 >/dev/null
+
+  if ! wait_for_alarm_state "$alarm_name" ALARM 2400 "$down_at"; then
+    ssm_run "$TEST_INSTANCE_ID" "$release" 90 >/dev/null || true
+    stop_readyz_loop >/dev/null || true
+    return 1
+  fi
 
   log "Restoring customer tunnel 2"
-  ssm_run "$TEST_INSTANCE_ID" 'ipsec up aws-tunnel-2' 60 >/dev/null
-  elapsed=0
-  while (( elapsed < 420 )); do
-    vpn_json=$(aws_cli ec2 describe-vpn-connections --vpn-connection-ids "$VPN_CONNECTION_ID")
-    if jq -e 'all(.VpnConnections[0].VgwTelemetry[]; .Status == "UP")' <<< "$vpn_json" >/dev/null; then
-      break
-    fi
-    sleep 15
-    elapsed=$((elapsed + 15))
-  done
-  jq -e 'all(.VpnConnections[0].VgwTelemetry[]; .Status == "UP")' <<< "$vpn_json" >/dev/null
+  local restored_at
+  restored_at=$(date -u +%s)
+  ssm_run "$TEST_INSTANCE_ID" "$release" 90 >/dev/null
+  wait_for_both_tunnels_up 900
 
   local readyz_log
   readyz_log=$(stop_readyz_loop)
   printf '%s\n' "$readyz_log" > "$ARTIFACT_DIR/vpn-failover-readyz.txt"
   assert_readyz_log_clean "$ARTIFACT_DIR/vpn-failover-readyz.txt" "VPN failover"
 
-  # Wait for the alarm to recover after the tunnel returns.
-  elapsed=0
-  while (( elapsed < 1200 )); do
-    state=$(aws_cli cloudwatch describe-alarms --alarm-names "$alarm_name" \
-      --query 'MetricAlarms[0].StateValue' --output text)
-    [[ "$state" == "OK" ]] && break
-    sleep 30
-    elapsed=$((elapsed + 30))
-  done
-  assert_eq "OK" "$state" "restored tunnel alarm"
+  # The alarm must recover after the tunnel returns.
+  wait_for_alarm_state "$alarm_name" OK 1200 "$restored_at"
 }
 
 test_ha_failover() {
@@ -539,20 +615,29 @@ test_ha_failover() {
   aws_cli ecs stop-task --cluster "$cluster" --task "$victim" \
     --reason "Section 0 live failover test" >/dev/null
 
-  local elapsed=0 new_tasks new_count new_az_count
+  local elapsed=0 new_tasks new_count new_az_count running_count
   while (( elapsed < 600 )); do
     new_tasks=$(aws_cli ecs list-tasks --cluster "$cluster" --service-name "$service_name" \
-      --query 'taskArns[]' --output text)
+      --desired-status RUNNING --query 'taskArns[]' --output text)
     new_count=$(wc -w <<< "$new_tasks" | tr -d ' ')
+    running_count=0
     if [[ "$new_count" -eq 2 && "$new_tasks" != *"$victim"* ]]; then
-      break
+      # A listed replacement may still be PROVISIONING; require both tasks
+      # to be RUNNING before ending the readiness sampling.
+      # shellcheck disable=SC2086
+      running_count=$(aws_cli ecs describe-tasks --cluster "$cluster" --tasks $new_tasks \
+        --query "length(tasks[?lastStatus=='RUNNING'])" --output text)
+      [[ "$running_count" -eq 2 ]] && break
     fi
     sleep 15
     elapsed=$((elapsed + 15))
   done
-  [[ "$new_count" -eq 2 && "$new_tasks" != *"$victim"* ]] || {
-    echo "ECS did not replace the stopped task" >&2; return 1;
+  [[ "$running_count" -eq 2 && "$new_tasks" != *"$victim"* ]] || {
+    echo "ECS did not replace the stopped task with a running one" >&2; return 1;
   }
+  # Keep sampling while the ALB registers the replacement and passes its
+  # health checks, so a gap during target registration is caught.
+  sleep 60
   new_az_count=$(aws_cli ecs describe-tasks --cluster "$cluster" --tasks $new_tasks \
     --query 'tasks[].availabilityZone' --output text | tr '\t' '\n' | sort -u | wc -l | tr -d ' ')
   assert_eq "2" "$new_az_count" "replacement AZ spread"
@@ -582,9 +667,22 @@ test_private_build_machine() {
   done < <(jq -r '[.InstanceId, .SubnetId, (.PublicIpAddress // "None")] | @tsv' "$observations" | sort -u)
 
   local instance_id state
+  local describe_error
   while read -r instance_id; do
-    state=$(aws_cli ec2 describe-instances --instance-ids "$instance_id" \
-      --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null || true)
+    if state=$(aws_cli ec2 describe-instances --instance-ids "$instance_id" \
+        --query 'Reservations[0].Instances[0].State.Name' --output text 2>"$ARTIFACT_DIR/describe-build.err"); then
+      :
+    else
+      describe_error=$(cat "$ARTIFACT_DIR/describe-build.err")
+      # Terminated instances drop out of DescribeInstances after about an
+      # hour; NotFound therefore means terminated, not a failure.
+      if [[ "$describe_error" == *InvalidInstanceID.NotFound* ]]; then
+        state=terminated
+      else
+        echo "Could not describe build instance $instance_id: $describe_error" >&2
+        return 1
+      fi
+    fi
     [[ "$state" == "terminated" || "$state" == "shutting-down" ]] || {
       echo "Build instance $instance_id was not terminated (state=$state)" >&2; return 1;
     }
@@ -600,6 +698,21 @@ test_private_build_machine() {
 }
 
 test_post_rebuild() {
+  # trigger_rebuild records the gateway image URI and the build instances
+  # observed before the redeploy. The rebuild marker changes the gateway
+  # source hash, so a real rebuild must produce a new digest on a new
+  # build instance.
+  local before_image after_image new_instances
+  before_image=$(cat "$ARTIFACT_DIR/pre-rebuild-gateway-image.txt")
+  after_image=$(stack_output ClaudeGatewayBuildMachineStack GatewayImageUri)
+  assert_not_empty "$before_image" "pre-rebuild gateway image"
+  [[ "$after_image" != "$before_image" ]] || {
+    echo "Gateway image digest did not change after the rebuild: $after_image" >&2; return 1;
+  }
+  new_instances=$(comm -13 "$ARTIFACT_DIR/pre-rebuild-build-instances.txt" \
+    <(jq -r '.InstanceId' "$ARTIFACT_DIR/build-instance-observations.jsonl" | sort -u))
+  assert_not_empty "$new_instances" "build instance launched by the rebuild"
+
   local health
   health=$(ssm_run "$TEST_INSTANCE_ID" "printf 'gateway_ready='; curl -sS -o /dev/null -w '%{http_code}' --max-time 10 '$GATEWAY_ENDPOINT/readyz'; printf '\\nconsole_health='; curl -sS -o /dev/null -w '%{http_code}' --max-time 10 '$CONSOLE_ENDPOINT/healthz'; printf '\\n'" 90)
   assert_contains "$health" "gateway_ready=200" "post-rebuild gateway"
