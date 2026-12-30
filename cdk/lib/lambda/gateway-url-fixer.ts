@@ -1,8 +1,5 @@
-import {
-  ECSClient,
-  DescribeExpressGatewayServiceCommand,
-  UpdateExpressGatewayServiceCommand,
-} from '@aws-sdk/client-ecs';
+import { ECSClient } from '@aws-sdk/client-ecs';
+import { patchServiceEnvironment } from './express-service-env';
 
 const client = new ECSClient({});
 
@@ -20,6 +17,8 @@ interface CloudFormationCustomResourceEvent {
 /**
  * Patches the gateway's GATEWAY_PUBLIC_URL environment variable to its
  * real, now-known ECS Express Mode endpoint, once the service exists.
+ * See express-service-env.ts for how the update preserves the rest of the
+ * container definition and skips a no-op update.
  *
  * Bundled as a real TypeScript file via NodejsFunction (esbuild), pulling
  * an explicit, current @aws-sdk/client-ecs from this project's own
@@ -38,28 +37,8 @@ export const handler = async (event: CloudFormationCustomResourceEvent) => {
   }
 
   const { serviceArn, realPublicUrl } = event.ResourceProperties;
-
-  const described = await client.send(new DescribeExpressGatewayServiceCommand({ serviceArn }));
-  const current = described.service?.activeConfigurations?.[0]?.primaryContainer;
-  if (!current) {
-    throw new Error('Gateway service has no active configuration to patch.');
-  }
-
-  const environment = (current.environment ?? []).map((e) =>
-    e.name === 'GATEWAY_PUBLIC_URL' ? { name: e.name, value: realPublicUrl } : e
-  );
-
-  await client.send(
-    new UpdateExpressGatewayServiceCommand({
-      serviceArn,
-      primaryContainer: {
-        image: current.image,
-        containerPort: current.containerPort,
-        environment,
-        secrets: current.secrets,
-      },
-    })
-  );
+  const result = await patchServiceEnvironment(client, serviceArn, 'GATEWAY_PUBLIC_URL', realPublicUrl);
+  console.log(`GATEWAY_PUBLIC_URL ${result} for ${serviceArn}`);
 
   return { PhysicalResourceId: `gateway-url-fixer-${serviceArn}` };
 };

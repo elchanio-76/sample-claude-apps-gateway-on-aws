@@ -5,6 +5,7 @@ import * as kms from 'aws-cdk-lib/aws-kms';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as nodejsLambda from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as s3assets from 'aws-cdk-lib/aws-s3-assets';
 import * as customResources from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
@@ -166,7 +167,9 @@ export class BuildMachineStack extends cdk.Stack {
     // ssm:SendCommand (not SSH -- there is no key pair on this instance),
     // polling until the command finishes. The instance is terminated in a
     // finally block on both success and failure. Both image URIs come back
-    // as Custom Resource output data.
+    // as Custom Resource output data. The handler lives in
+    // lib/lambda/image-builder.ts so its IAM-propagation retry and
+    // deadline handling are unit-tested.
     //
     // PLAN 0.13: both tags are source-addressed and both repositories are
     // immutable. The build skips a tag that already exists in ECR rather
@@ -175,275 +178,24 @@ export class BuildMachineStack extends cdk.Stack {
     // build produced, even if a tag is later deleted or a repository is
     // recreated, and a source change produces a new digest that rolls the
     // Express service.
-    const builderFunction = new lambda.Function(this, 'ImageBuilderFunction', {
+    const builderFunction = new nodejsLambda.NodejsFunction(this, 'ImageBuilderFunction', {
       runtime: lambda.Runtime.NODEJS_26_X,
-      handler: 'index.handler',
-      timeout: cdk.Duration.minutes(14),
+      entry: path.join(__dirname, 'lambda', 'image-builder.ts'),
+      handler: 'handler',
+      // Lambda's maximum. The handler stops waiting 75 seconds before this
+      // to collect the build-log tail and terminate the instance, so a
+      // slow or blocked build fails with a useful message.
+      timeout: cdk.Duration.minutes(15),
       logGroup: builderLogGroup,
-      code: lambda.Code.fromInline(`
-        const {
-          EC2Client, RunInstancesCommand, TerminateInstancesCommand,
-          DescribeInstancesCommand,
-        } = require('@aws-sdk/client-ec2');
-        const { SSMClient, SendCommandCommand, GetCommandInvocationCommand } = require('@aws-sdk/client-ssm');
-        const ec2 = new EC2Client({});
-        const ssm = new SSMClient({});
-
-        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-        const BUILD_MACHINE_TAG = 'claude-gateway-build-machine';
-        const ACTIVE_STATES = ['pending', 'running', 'stopping', 'stopped', 'shutting-down'];
-
-        async function terminateTaggedInstances(stackName) {
-          const resp = await ec2.send(new DescribeInstancesCommand({
-            Filters: [
-              { Name: \`tag:\${BUILD_MACHINE_TAG}\`, Values: [stackName] },
-              { Name: 'instance-state-name', Values: ACTIVE_STATES },
-            ],
-          }));
-          const instanceIds = [];
-          for (const reservation of resp.Reservations || []) {
-            for (const instance of reservation.Instances || []) {
-              instanceIds.push(instance.InstanceId);
-            }
-          }
-          if (instanceIds.length > 0) {
-            await ec2.send(new TerminateInstancesCommand({ InstanceIds: instanceIds }));
-          }
-          return instanceIds;
-        }
-
-        async function launchInstance({ amiId, subnetId, securityGroupId, instanceProfileArn, stackName }) {
-          const resp = await ec2.send(new RunInstancesCommand({
-            ImageId: amiId,
-            InstanceType: 't3.small',
-            MinCount: 1,
-            MaxCount: 1,
-            NetworkInterfaces: [{
-              DeviceIndex: 0,
-              SubnetId: subnetId,
-              Groups: [securityGroupId],
-              AssociatePublicIpAddress: false,
-            }],
-            IamInstanceProfile: { Arn: instanceProfileArn },
-            MetadataOptions: {
-              HttpTokens: 'required',
-              HttpEndpoint: 'enabled',
-            },
-            // The shutdown backstop in the build command terminates rather
-            // than stops the instance.
-            InstanceInitiatedShutdownBehavior: 'terminate',
-            TagSpecifications: [{
-              ResourceType: 'instance',
-              Tags: [
-                { Key: BUILD_MACHINE_TAG, Value: stackName },
-                { Key: 'Name', Value: \`\${stackName}-image-builder\` },
-              ],
-            }],
-          }));
-          const instanceId = resp.Instances && resp.Instances[0] && resp.Instances[0].InstanceId;
-          if (!instanceId) {
-            throw new Error('RunInstances returned no instance ID');
-          }
-          return instanceId;
-        }
-
-        async function waitForSsm(instanceId, maxAttempts = 30) {
-          for (let i = 0; i < maxAttempts; i++) {
-            try {
-              await ssm.send(new SendCommandCommand({
-                InstanceIds: [instanceId],
-                DocumentName: 'AWS-RunShellScript',
-                Parameters: { commands: ['echo ready'] },
-              }));
-              return;
-            } catch (e) {
-              await sleep(10000);
-            }
-          }
-          throw new Error('Instance never registered with SSM in time');
-        }
-
-        async function runCommand(instanceId, commands, timeoutSeconds = 780) {
-          const send = await ssm.send(new SendCommandCommand({
-            InstanceIds: [instanceId],
-            DocumentName: 'AWS-RunShellScript',
-            Parameters: { commands },
-            TimeoutSeconds: timeoutSeconds,
-          }));
-          const commandId = send.Command.CommandId;
-
-          const deadline = Date.now() + timeoutSeconds * 1000;
-          while (Date.now() < deadline) {
-            await sleep(10000);
-            let invocation;
-            try {
-              invocation = await ssm.send(new GetCommandInvocationCommand({ CommandId: commandId, InstanceId: instanceId }));
-            } catch (e) {
-              continue; // not registered yet
-            }
-            if (invocation.Status === 'Success') {
-              return invocation.StandardOutputContent || '';
-            }
-            if (['Failed', 'Cancelled', 'TimedOut'].includes(invocation.Status)) {
-              // CloudFormation Custom Resource responses have a hard size
-              // limit (well under a typical docker-build log), so the raw
-              // SSM output can't be thrown verbatim here -- doing so
-              // previously surfaced as an opaque "Response object is too
-              // long" error that hid the actual failure entirely. Truncate
-              // to the last part of the output, which is where the actual
-              // failing command's error normally appears.
-              const raw = invocation.StandardErrorContent || invocation.StandardOutputContent || '';
-              const truncated = raw.length > 1000 ? '...(truncated)...\\n' + raw.slice(-1000) : raw;
-              throw new Error(\`Command failed (\${invocation.Status}): \${truncated}\`);
-            }
-          }
-          throw new Error('Command timed out waiting for completion');
-        }
-
-        exports.handler = async (event) => {
-          const {
-            stackName, amiId, subnetId, securityGroupId, instanceProfileArn,
-            region, accountId,
-            gatewaySourceBucket, gatewaySourceKey,
-            adminConsoleSourceBucket, adminConsoleSourceKey,
-            gatewayRepoUri, adminConsoleRepoUri,
-            gatewayRepoName, adminConsoleRepoName,
-            gatewayImageTag, adminConsoleImageTag,
-          } = event.ResourceProperties;
-
-          // The instance is not a CloudFormation resource, so stack
-          // deletion cannot remove it. Clean up anything a failed or
-          // interrupted build left behind before returning.
-          if (event.RequestType === 'Delete') {
-            await terminateTaggedInstances(stackName);
-            return { PhysicalResourceId: event.PhysicalResourceId };
-          }
-
-          const instanceId = await launchInstance({
-            amiId, subnetId, securityGroupId, instanceProfileArn, stackName,
-          });
-
-          try {
-            await waitForSsm(instanceId);
-
-            const ecrHost = \`\${accountId}.dkr.ecr.\${region}.amazonaws.com\`;
-            const gatewayTag = \`\${gatewayRepoUri}:\${gatewayImageTag}\`;
-            const consoleTag = \`\${adminConsoleRepoUri}:\${adminConsoleImageTag}\`;
-
-            // ECR tags are immutable (PLAN 0.13). Resolve an existing
-            // source-addressed tag first so a redeploy with unchanged
-            // sources skips the build/push instead of failing on the
-            // immutable re-push. When the source changed, the tag is new,
-            // the lookup returns nothing, and the image is built and
-            // pushed before the same lookup resolves its digest.
-            const digestCommand = (repositoryName, imageTag) =>
-              'aws ecr describe-images --region ' + region +
-              ' --repository-name ' + repositoryName +
-              ' --image-ids imageTag=' + imageTag +
-              " --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true";
-
-            const output = await runCommand(instanceId, [
-              'set -euxo pipefail',
-              // Backstop for a Lambda timeout: if this function is killed
-              // before its finally block can terminate the instance, the
-              // instance shuts itself down and (because of
-              // InstanceInitiatedShutdownBehavior) terminates 20 minutes
-              // after this command runs. That is longer than the 13-minute
-              // SSM command timeout, so a normal build always finishes
-              // first; the Lambda's finally block terminates it sooner.
-              'sudo shutdown -h +20',
-              // Install Docker here, inside the SSM command itself, rather
-              // than relying on the instance's UserData script having
-              // already finished by the time this runs. An earlier draft
-              // installed Docker only via UserData and just waited for SSM
-              // registration before sending the build command -- but the
-              // SSM agent registers with the SSM service well before
-              // cloud-init finishes running UserData, so the build command
-              // raced ahead of the Docker install and failed with
-              // "docker: command not found" on every attempt. Making this
-              // idempotent (dnf install is a no-op if already installed)
-              // means it's correct whether UserData has finished or not.
-              'sudo dnf install -y docker unzip',
-              'sudo systemctl enable --now docker',
-              'sudo usermod -aG docker ec2-user',
-              'mkdir -p /home/ec2-user/build/gateway /home/ec2-user/build/admin-console',
-              \`aws s3 cp s3://\${gatewaySourceBucket}/\${gatewaySourceKey} /home/ec2-user/build/gateway.zip\`,
-              \`aws s3 cp s3://\${adminConsoleSourceBucket}/\${adminConsoleSourceKey} /home/ec2-user/build/admin-console.zip\`,
-              'cd /home/ec2-user/build/gateway && unzip -o ../gateway.zip',
-              'cd /home/ec2-user/build/admin-console && unzip -o ../admin-console.zip',
-              \`aws ecr get-login-password --region \${region} | sudo docker login --username AWS --password-stdin \${ecrHost}\`,
-              // Keep docker build/push output in files. SSM returns only
-              // the first 24,000 characters of stdout, so a verbose build
-              // would otherwise truncate the digest markers printed at
-              // the end. On failure, print the tail before exiting.
-              \`gateway_digest=$(\${digestCommand(gatewayRepoName, gatewayImageTag)})\`,
-              'if [ -z "$gateway_digest" ] || [ "$gateway_digest" = "None" ]; then',
-              \`  if ! sudo docker build -t \${gatewayTag} /home/ec2-user/build/gateway > /tmp/gateway-build.log 2>&1; then\`,
-              '    tail -n 50 /tmp/gateway-build.log',
-              '    exit 1',
-              '  fi',
-              \`  if ! sudo docker push \${gatewayTag} > /tmp/gateway-push.log 2>&1; then\`,
-              '    tail -n 50 /tmp/gateway-push.log',
-              '    exit 1',
-              '  fi',
-              \`  gateway_digest=$(\${digestCommand(gatewayRepoName, gatewayImageTag)})\`,
-              'fi',
-              'if [ -z "$gateway_digest" ] || [ "$gateway_digest" = "None" ]; then',
-              '  echo "Failed to resolve gateway image digest" >&2',
-              '  exit 1',
-              'fi',
-              \`console_digest=$(\${digestCommand(adminConsoleRepoName, adminConsoleImageTag)})\`,
-              'if [ -z "$console_digest" ] || [ "$console_digest" = "None" ]; then',
-              \`  if ! sudo docker build -t \${consoleTag} /home/ec2-user/build/admin-console > /tmp/console-build.log 2>&1; then\`,
-              '    tail -n 50 /tmp/console-build.log',
-              '    exit 1',
-              '  fi',
-              \`  if ! sudo docker push \${consoleTag} > /tmp/console-push.log 2>&1; then\`,
-              '    tail -n 50 /tmp/console-push.log',
-              '    exit 1',
-              '  fi',
-              \`  console_digest=$(\${digestCommand(adminConsoleRepoName, adminConsoleImageTag)})\`,
-              'fi',
-              'if [ -z "$console_digest" ] || [ "$console_digest" = "None" ]; then',
-              '  echo "Failed to resolve console image digest" >&2',
-              '  exit 1',
-              'fi',
-              'set +x',
-              'echo "GATEWAY_DIGEST=$gateway_digest"',
-              'echo "ADMIN_CONSOLE_DIGEST=$console_digest"',
-            ]);
-
-            const gatewayDigest = output.match(/GATEWAY_DIGEST=(sha256:[a-f0-9]{64})/)?.[1];
-            const consoleDigest = output.match(/ADMIN_CONSOLE_DIGEST=(sha256:[a-f0-9]{64})/)?.[1];
-            if (!gatewayDigest || !consoleDigest) {
-              throw new Error(
-                'Could not resolve both image digests from the build output. Tail: ' +
-                output.slice(-1000),
-              );
-            }
-
-            return {
-              PhysicalResourceId: \`image-builder-\${stackName}\`,
-              Data: {
-                GatewayImageUri: \`\${gatewayRepoUri}@\${gatewayDigest}\`,
-                AdminConsoleImageUri: \`\${adminConsoleRepoUri}@\${consoleDigest}\`,
-              },
-            };
-          } finally {
-            // A termination failure must not turn a successful image push
-            // into a failed deployment. The 20-minute shutdown backstop
-            // and the Delete handler still remove the instance.
-            try {
-              await ec2.send(new TerminateInstancesCommand({ InstanceIds: [instanceId] }));
-            } catch (e) {
-              // Intentionally ignore: see the backstop comment above.
-            }
-          }
-        };
-      `),
+      // EC2 and SSM are long-standing APIs, so the runtime's bundled AWS
+      // SDK is sufficient (unlike the ECS Express calls in the URL fixers).
     });
     builderFunction.role?.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['ssm:SendCommand', 'ssm:GetCommandInvocation'],
+      actions: [
+        'ssm:SendCommand',
+        'ssm:GetCommandInvocation',
+        'ssm:DescribeInstanceInformation',
+      ],
       resources: ['*'],
     }));
     // The builder launches and terminates its own instance. RunInstances
@@ -493,6 +245,13 @@ export class BuildMachineStack extends cdk.Stack {
         adminConsoleImageTag: `console-${adminConsoleSource.assetHash}`,
       },
     });
+
+    // The custom resource references only the instance profile, not the
+    // build role's DefaultPolicy that grants S3 read on the source assets.
+    // Without this, CloudFormation can start the build before that policy
+    // exists and `aws s3 cp` fails with AccessDenied. Depending on the
+    // role construct covers its DefaultPolicy child.
+    builder.node.addDependency(buildRole);
 
     this.gatewayImageUri = builder.getAttString('GatewayImageUri');
     this.adminConsoleImageUri = builder.getAttString('AdminConsoleImageUri');

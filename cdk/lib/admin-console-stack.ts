@@ -285,7 +285,9 @@ export class AdminConsoleStack extends cdk.Stack {
       entry: path.join(__dirname, 'lambda', 'admin-console-url-fixer.ts'),
       handler: 'handler',
       role: urlFixerRole,
-      timeout: cdk.Duration.seconds(60),
+      // Covers the fixer's retries while Express settles the service's
+      // first deployment (4 attempts, 15 seconds apart).
+      timeout: cdk.Duration.minutes(2),
       logGroup: urlFixerLogGroup,
       bundling: {
         // Same fix as gateway-stack.ts's GatewayUrlFixerFunction -- see

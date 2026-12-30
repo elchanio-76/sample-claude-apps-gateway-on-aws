@@ -142,13 +142,18 @@ describe('EgressFirewallStack', () => {
     });
   });
 
-  test('defaults to dropping traffic that no allowlist passes', () => {
+  test('drops established flows no allowlist passes, after the handshake', () => {
+    // drop_strict would drop the TCP SYN before the TLS SNI or HTTP Host
+    // exists, so no domain-list rule could ever match (live finding).
     template.hasResourceProperties('AWS::NetworkFirewall::FirewallPolicy', {
       FirewallPolicy: {
         StatelessDefaultActions: ['aws:forward_to_sfe'],
         StatelessFragmentDefaultActions: ['aws:forward_to_sfe'],
         StatefulEngineOptions: { RuleOrder: 'STRICT_ORDER' },
-        StatefulDefaultActions: ['aws:drop_strict'],
+        StatefulDefaultActions: [
+          'aws:drop_established',
+          'aws:alert_established',
+        ],
         StatefulRuleGroupReferences: Match.arrayWith([
           Match.objectLike({ Priority: 100 }),
           Match.objectLike({ Priority: 200 }),

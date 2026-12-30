@@ -50,37 +50,47 @@ describe('BuildMachineStack', () => {
     expect(subnetReference).not.toContain('PublicSubnet');
   });
 
-  test('launches without a public IP and with IMDSv2 required', () => {
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      Code: {
-        ZipFile: Match.stringLikeRegexp('AssociatePublicIpAddress: false'),
-      },
-    });
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      Code: {
-        ZipFile: Match.stringLikeRegexp("HttpTokens: 'required'"),
-      },
-    });
+  // The launch, retry, timeout and termination behavior lives in
+  // lib/lambda/image-builder.ts and is unit-tested in
+  // image-builder-handler.test.ts.
+  test('bundles the image-builder handler with a 15-minute budget', () => {
+    const builder = Object.entries(
+      template.findResources('AWS::Lambda::Function'),
+    ).find(([id]) => id.startsWith('ImageBuilderFunction'));
+    expect(builder).toBeDefined();
+    expect(builder![1].Properties.Handler).toBe('index.handler');
+    expect(builder![1].Properties.Timeout).toBe(900);
+    expect(builder![1].Properties.Code.ZipFile).toBeUndefined();
   });
 
-  test('terminates the instance after the build and on stack deletion', () => {
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      Code: {
-        ZipFile: Match.stringLikeRegexp('RunInstancesCommand'),
-      },
-    });
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      Code: {
-        ZipFile: Match.stringLikeRegexp('TerminateInstancesCommand'),
-      },
-    });
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      Code: {
-        ZipFile: Match.stringLikeRegexp(
-          "InstanceInitiatedShutdownBehavior: 'terminate'",
-        ),
-      },
-    });
+  test('lets the builder launch, watch, and terminate its own instance', () => {
+    const policies = JSON.stringify(
+      template.findResources('AWS::IAM::Policy'),
+    );
+    for (const action of [
+      'ec2:RunInstances',
+      'ec2:TerminateInstances',
+      'ec2:DescribeInstances',
+      'ssm:SendCommand',
+      'ssm:GetCommandInvocation',
+      'ssm:DescribeInstanceInformation',
+    ]) {
+      expect(policies).toContain(action);
+    }
+  });
+
+  test('starts the build only after the build role can read the source assets', () => {
+    // The custom resource references the instance profile but not the
+    // role's DefaultPolicy, so without an explicit dependency the build
+    // could start before the S3 read grant exists (live review finding).
+    const policyIds = Object.keys(
+      template.findResources('AWS::IAM::Policy'),
+    ).filter((id) => id.startsWith('BuildMachineRoleDefaultPolicy'));
+    expect(policyIds).toHaveLength(1);
+    const builder = Object.values(
+      template.findResources('AWS::CloudFormation::CustomResource'),
+    )[0];
+    expect(builder.DependsOn).toEqual(expect.arrayContaining(policyIds));
   });
 
   test('creates ECR repositories with scan-on-push and immutable tags', () => {
@@ -126,22 +136,7 @@ describe('BuildMachineStack', () => {
     });
   });
 
-  test('resolves digest image URIs for both images', () => {
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      Code: {
-        ZipFile: Match.stringLikeRegexp('aws ecr describe-images'),
-      },
-    });
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      Code: {
-        ZipFile: Match.stringLikeRegexp('GATEWAY_DIGEST='),
-      },
-    });
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      Code: {
-        ZipFile: Match.stringLikeRegexp('ADMIN_CONSOLE_DIGEST='),
-      },
-    });
+  test('passes both repository names so the builder can resolve digests', () => {
     template.hasResourceProperties('AWS::CloudFormation::CustomResource', {
       gatewayRepoName: Match.anyValue(),
       adminConsoleRepoName: Match.anyValue(),

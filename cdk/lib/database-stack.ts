@@ -360,8 +360,13 @@ export class DatabaseStack extends cdk.Stack {
         retentionInDays: 400,
       },
     });
-    // The custom resource's logGroupName is a token, so CloudFormation
-    // invokes it after the cluster exists. The handler polls until the
-    // writer has caused RDS to create the export log group.
+    // The logGroupName token only orders this after the DBCluster, not
+    // after the writer DBInstance, and the export log group appears only
+    // once the writer runs. Writer creation alone often takes 8-12
+    // minutes, which would consume most of the handler's ~14-minute polling
+    // budget. Depending on the whole cluster construct includes its writer
+    // child, so polling starts when the writer is available and the log
+    // group normally appears within a minute or two.
+    settings.node.addDependency(this.cluster);
   }
 }

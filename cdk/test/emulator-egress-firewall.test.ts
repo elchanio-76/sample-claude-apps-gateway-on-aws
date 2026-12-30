@@ -215,7 +215,10 @@ describeEmulator('EgressFirewallStack against AWS Emulator', () => {
           StatelessDefaultActions: ['aws:forward_to_sfe'],
           StatelessFragmentDefaultActions: ['aws:forward_to_sfe'],
           StatefulEngineOptions: { RuleOrder: 'STRICT_ORDER' },
-          StatefulDefaultActions: ['aws:drop_strict'],
+          StatefulDefaultActions: [
+            'aws:drop_established',
+            'aws:alert_established',
+          ],
           StatefulRuleGroupReferences: [
             { ResourceArn: idpArn, Priority: 100 },
             { ResourceArn: buildArn, Priority: 200 },

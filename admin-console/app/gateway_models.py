@@ -200,7 +200,16 @@ def _get_gateway_primary_container() -> dict:
     configs = resp.get("service", {}).get("activeConfigurations", [])
     if not configs:
         raise GatewayModelsError("The gateway service has no active configuration.")
-    return configs[0]["primaryContainer"]
+    # During a rolling deployment there can be several active
+    # configurations, in no documented order. The newest one is the
+    # deployment target; editing an older one would redeploy the previous
+    # image or environment (for example the placeholder GATEWAY_PUBLIC_URL).
+    def _created(config: dict) -> float:
+        value = config.get("createdAt")
+        return value.timestamp() if hasattr(value, "timestamp") else 0.0
+
+    latest = max(configs, key=_created)
+    return latest["primaryContainer"]
 
 
 def get_current_enabled_gateway_ids() -> list[str]:
@@ -254,12 +263,11 @@ def apply_model_selection(selected_gateway_ids: list[str]) -> None:
     try:
         _ecs_client().update_express_gateway_service(
             serviceArn=settings.gateway_service_arn,
-            primaryContainer={
-                "image": container["image"],
-                "containerPort": container["containerPort"],
-                "environment": env,
-                "secrets": container.get("secrets", []),
-            },
+            # Send the whole container back with only the environment
+            # changed. A hand-picked subset risks resetting
+            # awsLogsConfiguration, which would move the gateway's audit
+            # logs off the KMS-encrypted /claude-gateway/gateway group.
+            primaryContainer={**container, "environment": env},
         )
     except Exception as e:  # noqa: BLE001
         raise GatewayModelsError(f"Could not update the gateway: {e}") from e

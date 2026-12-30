@@ -373,7 +373,7 @@ export class ConnectivityStack extends cdk.Stack {
     // Site-to-Site VPN log delivery uses CloudWatch Logs' delivery service
     // principal. Scoping the policy to this log group and account keeps the
     // grant narrower than the account-wide policy some examples use.
-    new logs.ResourcePolicy(this, 'TunnelLogDeliveryPolicy', {
+    const tunnelLogDeliveryPolicy = new logs.ResourcePolicy(this, 'TunnelLogDeliveryPolicy', {
       resourcePolicyName: 'claude-gateway-s2s-vpn-log-delivery',
       policyStatements: [
         new iam.PolicyStatement({
@@ -456,7 +456,10 @@ export class ConnectivityStack extends cdk.Stack {
       ],
     });
     vpnConnection.addResourceDependency(attachment);
-    vpnConnection.node.addDependency(tunnelLogGroup);
+    // Tunnel logging needs the scoped delivery policy to exist first.
+    // Otherwise the VPN service may add its own broader resource policy,
+    // and the account allows only 10 CloudWatch Logs resource policies.
+    vpnConnection.node.addDependency(tunnelLogGroup, tunnelLogDeliveryPolicy);
 
     if (staticRoutes) {
       // Static VPN routes do not propagate through the virtual private

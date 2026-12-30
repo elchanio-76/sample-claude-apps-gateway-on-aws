@@ -395,7 +395,9 @@ export class GatewayStack extends cdk.Stack {
       entry: path.join(__dirname, 'lambda', 'gateway-url-fixer.ts'),
       handler: 'handler',
       role: urlFixerRole,
-      timeout: cdk.Duration.seconds(60),
+      // Covers the fixer's retries while Express settles the service's
+      // first deployment (4 attempts, 15 seconds apart).
+      timeout: cdk.Duration.minutes(2),
       logGroup: urlFixerLogGroup,
       bundling: {
         // Bundle a real, current @aws-sdk/client-ecs from this project's

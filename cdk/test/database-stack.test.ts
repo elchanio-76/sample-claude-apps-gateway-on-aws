@@ -114,4 +114,18 @@ describe("DatabaseStack", () => {
     expect(properties).toContain("kmsKeyId");
     expect(properties).toContain("/aws/rds/cluster/");
   });
+
+  test("waits for the writer instance before polling for the RDS log group", () => {
+    // RDS creates the export log group only once the writer runs. Without
+    // this dependency the handler starts polling at cluster creation and
+    // spends most of its budget waiting for the writer (live finding).
+    const writerIds = Object.keys(
+      template.findResources("AWS::RDS::DBInstance"),
+    );
+    expect(writerIds).toHaveLength(1);
+    const settings = Object.values(
+      template.findResources("Custom::RdsPostgresLogSettings"),
+    )[0];
+    expect(settings.DependsOn).toEqual(expect.arrayContaining(writerIds));
+  });
 });

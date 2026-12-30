@@ -160,6 +160,24 @@ describe('ConnectivityStack', () => {
     });
   });
 
+  test('s2s-vpn creates the VPN only after its log group and delivery policy', () => {
+    const { template } = buildConnectivity('s2s-vpn', {
+      onPremCidrs: ON_PREM_CIDRS,
+      customerGatewayIp: '203.0.113.10',
+      customerGatewayAsn: 65000,
+    });
+    const policyIds = Object.keys(template.findResources('AWS::Logs::ResourcePolicy'));
+    const logGroupIds = Object.keys(
+      template.findResources('AWS::Logs::LogGroup', {
+        Properties: { LogGroupName: S2S_VPN_TUNNEL_LOG_GROUP_NAME },
+      }),
+    );
+    expect(policyIds).toHaveLength(1);
+    expect(logGroupIds).toHaveLength(1);
+    const vpn = Object.values(template.findResources('AWS::EC2::VPNConnection'))[0];
+    expect(vpn.DependsOn).toEqual(expect.arrayContaining([...policyIds, ...logGroupIds]));
+  });
+
   test('gives the tunnel-telemetry Lambda a 90-day encrypted log group', () => {
     const { template } = buildConnectivity('s2s-vpn', {
       onPremCidrs: ON_PREM_CIDRS,

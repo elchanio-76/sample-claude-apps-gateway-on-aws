@@ -213,8 +213,19 @@ export class EgressFirewallStack extends cdk.Stack {
           statelessFragmentDefaultActions: ['aws:forward_to_sfe'],
           statefulEngineOptions: { ruleOrder: 'STRICT_ORDER' },
           // Strict order does not inherit the allowlist rule groups' implicit
-          // drop behavior, so drop anything no allowlist rule passes.
-          statefulDefaultActions: ['aws:drop_strict'],
+          // drop behavior, so the policy needs a default drop action. It must
+          // be drop_established, not drop_strict: the domain-list rules match
+          // the TLS SNI or HTTP Host, which only exist after the TCP
+          // handshake. drop_strict drops the SYN itself, so no allowlisted
+          // domain is ever reachable (the first live firewall run timed out
+          // on every host, including allowed ones). AWS documents
+          // drop_established as the required choice for strict-order domain
+          // lists. alert_established logs what the default action drops, so
+          // a missing allowlist entry shows up in the ALERT log by SNI/Host.
+          // Connectionless traffic (UDP, ICMP) is dropped; DNS and NTP use
+          // the VPC resolver and the link-local time service, which do not
+          // traverse the firewall.
+          statefulDefaultActions: ['aws:drop_established', 'aws:alert_established'],
           statefulRuleGroupReferences: [
             { resourceArn: idpRuleGroup.attrRuleGroupArn, priority: 100 },
             { resourceArn: buildRuleGroup.attrRuleGroupArn, priority: 200 },

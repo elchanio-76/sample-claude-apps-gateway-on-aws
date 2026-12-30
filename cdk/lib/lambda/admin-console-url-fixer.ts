@@ -1,8 +1,5 @@
-import {
-  ECSClient,
-  DescribeExpressGatewayServiceCommand,
-  UpdateExpressGatewayServiceCommand,
-} from '@aws-sdk/client-ecs';
+import { ECSClient } from '@aws-sdk/client-ecs';
+import { patchServiceEnvironment } from './express-service-env';
 
 const client = new ECSClient({});
 
@@ -21,7 +18,8 @@ interface CloudFormationCustomResourceEvent {
  * Patches the admin console's PUBLIC_URL environment variable to its
  * real, now-known ECS Express Mode endpoint. Same pattern and same fix
  * as lib/lambda/gateway-url-fixer.ts -- see that file's comment for why
- * this is bundled via NodejsFunction rather than lambda.Code.fromInline.
+ * this is bundled via NodejsFunction rather than lambda.Code.fromInline,
+ * and express-service-env.ts for the update semantics.
  */
 export const handler = async (event: CloudFormationCustomResourceEvent) => {
   if (event.RequestType === 'Delete') {
@@ -29,28 +27,8 @@ export const handler = async (event: CloudFormationCustomResourceEvent) => {
   }
 
   const { serviceArn, realPublicUrl } = event.ResourceProperties;
-
-  const described = await client.send(new DescribeExpressGatewayServiceCommand({ serviceArn }));
-  const current = described.service?.activeConfigurations?.[0]?.primaryContainer;
-  if (!current) {
-    throw new Error('Admin console service has no active configuration to patch.');
-  }
-
-  const environment = (current.environment ?? []).map((e) =>
-    e.name === 'PUBLIC_URL' ? { name: e.name, value: realPublicUrl } : e
-  );
-
-  await client.send(
-    new UpdateExpressGatewayServiceCommand({
-      serviceArn,
-      primaryContainer: {
-        image: current.image,
-        containerPort: current.containerPort,
-        environment,
-        secrets: current.secrets,
-      },
-    })
-  );
+  const result = await patchServiceEnvironment(client, serviceArn, 'PUBLIC_URL', realPublicUrl);
+  console.log(`PUBLIC_URL ${result} for ${serviceArn}`);
 
   return { PhysicalResourceId: `admin-console-url-fixer-${serviceArn}` };
 };
